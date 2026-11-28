@@ -47,6 +47,10 @@ and `gamefix=0` in config.txt still gives the game as published.
 - Any native fast path that replaces Phaser code must be checked against Phaser's own output
   (`runtime/scripts/probe_verify_render.js`, `probe_verify_uniforms.js`, `probe_verify_batching.js`).
 - Record measured results in the relevant README or `docs/`, with dates and game/Phaser versions.
+- Device logs from the owner's console: the `pokerogue-vita-logs` skill (`.claude/skills/`) fetches and
+  summarises them. The log server's address is the owner's and is kept out of this public repository:
+  it comes from the `PKR_LOG_SERVER` environment variable; never commit it (nor the IP in a log's
+  `[dev] log server` line).
 - Releases: run the "Release" workflow (Actions, or the GitHub tools' run_workflow on release.yml)
   with `tag` and, to pin it, `commit` = the release commit's full hash (`git rev-parse <commit>`).
   Never a short hash: before 2026-11-07 the workflow's checkout failed on one (v1.1's first run); it
