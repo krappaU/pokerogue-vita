@@ -6,6 +6,7 @@
 # Needs your own libshacccg.suprx in .cache/private/ (never commit or share it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/docker_user.sh
 SECONDS_TO_RUN=${1:-120}
 V3K=.cache/vita3k                    # emulator install (scripts/get_vita3k.sh)
 docker build -q -t pkrb-vita3k -f docker/vita3k.Dockerfile docker >/dev/null
@@ -27,7 +28,7 @@ if [ "$PREFILL_FROM" != none ] && [ -d "$PREFILL_FROM/http-cache" ]; then
   echo "prefilled $(find "$FS/ux0/data/pokerogue/http-cache" -type f | wc -l) cached files from $PREFILL_FROM"
 fi
 docker rm -f pkr-vita3k >/dev/null 2>&1 || true
-docker run --rm --init --name pkr-vita3k ${DOCKER_ARGS:-} -e XDG_RUNTIME_DIR=/tmp -e SDL_AUDIODRIVER=dummy -v "$(cd "$V3K" && pwd)":/v -v "$(cd "$V3K/home" && pwd)":/root \
+docker run --rm "${DOCKER_USER[@]}" -e HOME=/root --init --name pkr-vita3k ${DOCKER_ARGS:-} -e XDG_RUNTIME_DIR=/tmp -e SDL_AUDIODRIVER=dummy -v "$(cd "$V3K" && pwd)":/v -v "$(cd "$V3K/home" && pwd)":/root \
   -v "$PWD/build-vita":/vpk -v "$PWD/.cache/vita3k-shots":/shots pkrb-vita3k bash -c "
     Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
     export DISPLAY=:7; sleep 2

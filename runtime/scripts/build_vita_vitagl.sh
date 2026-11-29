@@ -13,6 +13,7 @@
 # Output: third_party/vita-vitagl/{include,lib}
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/docker_user.sh
 [ -f third_party/vita-vitagl/lib/libvitaGL.a ] && exit 0
 COMMIT=2bdbe895ddc6a7e410a9ea55a8f53d8173c61ad8   # VitaSDK's vitaGL package, 2026
 mkdir -p third_party/src
@@ -22,7 +23,7 @@ if [ ! -d third_party/src/vitaGL ]; then
 fi
 git -C third_party/src/vitaGL checkout -q -- .
 for p in patches/vitagl-*.patch; do git -C third_party/src/vitaGL apply "$PWD/$p"; done
-docker run --rm -v "$PWD":/w -w /w/third_party/src/vitaGL vitasdk/vitasdk:latest sh -c \
+docker run --rm "${DOCKER_USER[@]}" -v "$PWD":/w -w /w/third_party/src/vitaGL vitasdk/vitasdk:latest sh -c \
   'make clean >/dev/null 2>&1; make NO_DEBUG=1 NO_SPLASHSCREEN=1 HAVE_SHARK_LOG=1 HAVE_SHADER_CACHE=1 -j4 2>&1 | grep -E " error" ; true'
 mkdir -p third_party/vita-vitagl/lib third_party/vita-vitagl/include
 cp third_party/src/vitaGL/libvitaGL.a third_party/vita-vitagl/lib/

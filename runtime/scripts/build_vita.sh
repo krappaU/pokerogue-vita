@@ -5,10 +5,11 @@
 # that installs test builds (updater/updater.c, also on its own in build-vita-dev/pokerogue-updater.vpk).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/docker_user.sh
 ./scripts/build_vita_curl.sh >/dev/null
 ./scripts/build_vita_vitagl.sh >/dev/null
 if [ "${PKR_DEV:-}" = 1 ]; then dir=build-vita-dev dev=ON suffix=-dev; else dir=build-vita dev=OFF suffix=; fi
-docker run --rm -e PKR_COMMIT="$(scripts/build_id.sh)" -e DIR="$dir" -e DEV="$dev" -v "$PWD":/w -w /w vitasdk/vitasdk:latest sh -c '
+docker run --rm "${DOCKER_USER[@]}" -e PKR_COMMIT="$(scripts/build_id.sh)" -e DIR="$dir" -e DEV="$dev" -v "$PWD":/w -w /w vitasdk/vitasdk:latest sh -c '
   cmake -S . -B "$DIR" -DVITA=ON -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPKR_COMMIT="$PKR_COMMIT" -DPKR_DEV="$DEV" >/dev/null &&
   cmake --build "$DIR" -j4 > "$DIR/build.log" 2>&1; rc=$?
   grep -E "error|undefined reference|warning: implicit" "$DIR/build.log" | sort -u | head -60

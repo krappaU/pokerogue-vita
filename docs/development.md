@@ -1,6 +1,10 @@
 # Development guide
 
 Every toolchain runs in Docker, so the host needs only `docker`, `git`, `curl` and `python3`.
+The scripts run their containers as the calling user (`runtime/scripts/docker_user.sh`), so build
+folders and `.cache` stay yours. A checkout built before 2026-11-29 may hold root-owned files there;
+give them back once with `docker run --rm -v "$PWD":/w pkr-rt-linux chown -R "$(id -u):$(id -g)"
+/w/build-linux /w/build-vita /w/.cache /w/third_party` from `runtime/`.
 
 | Docker image | Used for | Built from |
 |---|---|---|
