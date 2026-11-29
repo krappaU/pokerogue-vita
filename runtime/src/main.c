@@ -1166,6 +1166,9 @@ static void relaunch_mode(char *out, size_t n) {
 
 int main(int argc, char **argv) {
     t_main_start = host_now_ms();
+    // The desktop clock counts from the machine's boot (the Vita's from the process start): the
+    // "startup" phase otherwise counted the uptime.
+    phase_t0 = t_main_start;
     // The data dir may come from the command line; the config file lives inside it.
     for (int i = 1; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--data")) g_cfg.data_dir = argv[i + 1];
