@@ -43,6 +43,10 @@ fi
 LOG=$DATA/log.txt
 
 export HOME=$OUT/home XDG_RUNTIME_DIR=/tmp SDL_AUDIODRIVER=dummy
+# Vita3K builds from 4236 (2026-10-27) on ask for an OpenGL 4.6 context; Xvfb's software GL (Mesa's
+# llvmpipe, Ubuntu 24.04) offers 4.5, so the context failed (GLXBadFBConfig). Mesa reports 4.6 when
+# told to, and what Vita3K uses of it runs on llvmpipe (build 4478, 2026-11-30).
+export MESA_GL_VERSION_OVERRIDE=4.6 MESA_GLSL_VERSION_OVERRIDE=460
 DISP=:$((90 + RANDOM % 100))
 Xvfb "$DISP" -screen 0 1280x800x24 >/dev/null 2>&1 &
 XPID=$!

@@ -1876,3 +1876,12 @@ allocation, start screen answered after 1.2 s; the audio cache folder emptied at
   graphic, 1)) before setting the frame it draws, and these graphics are one 96x96 frame (checked
   the PNGs; Mud Shot's animation uses frame 0 only). Phaser warns and uses the base frame; the
   same in a browser. Harmless; the count follows which moves are used.
+
+### Vita3K pinned to build 4478: newer builds ask for OpenGL 4.6 (2026-11-30)
+The weekly pin moves (ci/vita3k-4358, -4397, -4478) all failed CI's Vita3K job at the boot check:
+"Failed to create OpenGL context: Could not create GL context: GLXBadFBConfig", as build 4236 did
+on 2026-10-27 (the reason for the 4201 pin). Reproduced in the pkrb-vita3k image: Xvfb's software
+GL is Mesa 25.2.8 llvmpipe, "Max core profile version: 4.5"; Vita3K now asks for a 4.6 context.
+With MESA_GL_VERSION_OVERRIDE=4.6 MESA_GLSL_VERSION_OVERRIDE=460 build 4478 creates its context,
+installs and boots the .vpk; scripts/test_vita3k.sh smoke passes (boot check). Both launchers
+(tests/run_vita3k_page.sh, scripts/run_vita3k.sh) set the override, and the pin moves to 4478.
