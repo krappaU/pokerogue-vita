@@ -49,9 +49,9 @@ export HOME=$OUT/home XDG_RUNTIME_DIR=/tmp SDL_AUDIODRIVER=dummy
 # llvmpipe, Ubuntu 24.04) offers 4.5, so the context failed (GLXBadFBConfig). Mesa reports 4.6 when
 # told to, and what Vita3K uses of it runs on llvmpipe (build 4478, 2026-11-30).
 export MESA_GL_VERSION_OVERRIDE=4.6 MESA_GLSL_VERSION_OVERRIDE=460
-# Vita3K's renderer: VITA3K_BACKEND=OpenGL (default) or Vulkan, on Mesa's lavapipe. The AppImage's
+# Vita3K's renderer: VITA3K_BACKEND=Vulkan (default) or OpenGL, on Mesa's lavapipe. The AppImage's
 # Vulkan loader finds no device unless VK_DRIVER_FILES names lavapipe's driver.
-BACKEND=${VITA3K_BACKEND:-OpenGL}
+BACKEND=${VITA3K_BACKEND:-Vulkan}
 if [ "$BACKEND" = Vulkan ]; then
   export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
 fi

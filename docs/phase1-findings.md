@@ -1894,3 +1894,6 @@ frame: 4478 on llvmpipe is several times slower than 4201, too slow for every pu
 back to 4201 the same day (the override and the 600 s stay, harmless there); 4478 is tried on
 Vita3K's Vulkan renderer (Mesa's lavapipe: VK_DRIVER_FILES must name lvp_icd.json, or the
 AppImage's loader finds no device) on the ci/vita3k-4478 branch.
+On Vulkan, 4478 passed every page in CI (phaser 32/32, shaders 7/7, smoke 43/43) and the Vita3K job
+took 2 min 50 s (4201 on OpenGL: 7 min). Main now pins 4478 with Vulkan as the tests' default
+renderer (VITA3K_BACKEND=OpenGL for the old way).

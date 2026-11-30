@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Download and unpack the Vita3K emulator into .cache/vita3k/squashfs-root (once per pinned build).
 # Pinned to a numbered build of Vita3K/Vita3K-builds, checked against its hash: the rolling
-# "continuous" build changes under us, and build 4236 (2026-10-27) can't create its OpenGL context
-# under Xvfb's software GL (GLXBadFBConfig), which failed every CI run. To move the pin, check that
-# scripts/test_vita3k.sh passes with the new build, then update both values.
+# "continuous" build changes under us. Builds from 4236 on ask for OpenGL 4.6 (GLXBadFBConfig under
+# Xvfb's software GL, which offers 4.5) and run several times slower there; build 4478 runs the tests
+# on its Vulkan renderer (Mesa's lavapipe; tests/run_vita3k_page.sh), pinned 2026-11-30. To move the
+# pin, check that scripts/test_vita3k.sh passes, then update both values.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BUILD=4201
-SHA256=b8f3e5e2920cc6c4b12a1f89ff9f3c40c11a0dcbc3e30212ec69993a9e419df7
+BUILD=4478
+SHA256=39b61e0e7863914fd49b47eb3dd462381841c379837361531ae3b8b934eba6aa
 V3K=.cache/vita3k
 [ -x "$V3K/squashfs-root/AppRun" ] && [ "$(cat "$V3K/build.txt" 2>/dev/null)" = "$BUILD" ] && exit 0
 rm -rf "$V3K"

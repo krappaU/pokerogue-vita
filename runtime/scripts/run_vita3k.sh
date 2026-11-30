@@ -28,12 +28,16 @@ if [ "$PREFILL_FROM" != none ] && [ -d "$PREFILL_FROM/http-cache" ]; then
   echo "prefilled $(find "$FS/ux0/data/pokerogue/http-cache" -type f | wc -l) cached files from $PREFILL_FROM"
 fi
 docker rm -f pkr-vita3k >/dev/null 2>&1 || true
+# Renderer as in tests/run_vita3k_page.sh: Vulkan on Mesa's lavapipe by default (VITA3K_BACKEND=OpenGL
+# for the other; recent builds need OpenGL 4.6, which llvmpipe reports only when told to).
+BACKEND=${VITA3K_BACKEND:-Vulkan}
+LVP=/usr/share/vulkan/icd.d/lvp_icd.json
 docker run --rm "${DOCKER_USER[@]}" -e HOME=/root --init --name pkr-vita3k ${DOCKER_ARGS:-} -e XDG_RUNTIME_DIR=/tmp -e SDL_AUDIODRIVER=dummy \
-  -e MESA_GL_VERSION_OVERRIDE=4.6 -e MESA_GLSL_VERSION_OVERRIDE=460 -v "$(cd "$V3K" && pwd)":/v -v "$(cd "$V3K/home" && pwd)":/root \
+  -e MESA_GL_VERSION_OVERRIDE=4.6 -e MESA_GLSL_VERSION_OVERRIDE=460 -e VK_DRIVER_FILES=$LVP -e VK_ICD_FILENAMES=$LVP -v "$(cd "$V3K" && pwd)":/v -v "$(cd "$V3K/home" && pwd)":/root \
   -v "$PWD/build-vita":/vpk -v "$PWD/.cache/vita3k-shots":/shots pkrb-vita3k bash -c "
     Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
     export DISPLAY=:7; sleep 2
-    (cd /v && timeout $SECONDS_TO_RUN squashfs-root/AppRun --frontend sdl -B OpenGL /vpk/pokerogue-$(cat VERSION).vpk > /shots/vita3k.log 2>&1) &
+    (cd /v && timeout $SECONDS_TO_RUN squashfs-root/AppRun --frontend sdl -B $BACKEND /vpk/pokerogue-$(cat VERSION).vpk > /shots/vita3k.log 2>&1) &
     EMU=\$!
     for i in \$(seq 15 15 $SECONDS_TO_RUN); do sleep 15; xwd -root -silent | convert xwd:- /shots/t\$i.png 2>/dev/null; done
     wait \$EMU" || true
