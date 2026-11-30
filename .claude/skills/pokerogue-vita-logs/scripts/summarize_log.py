@@ -45,9 +45,12 @@ def main():
         p(f"  (another app start inside this log at lines {starts[:5]}: the upload holds more than one run)")
 
     # ---------------------------------------------------------------- game build, gamefix, compile
-    gf = [l for l in lines if l.startswith("[gamefix] ") and ": " in l]
-    if gf:
+    warned = [l for l in lines if l.startswith("[gamefix] WARNING ")]
+    gf = [l for l in lines if l.startswith("[gamefix] ") and ": " in l and l not in warned]
+    if gf or warned:
         p("\n-- game build and gamefix")
+        for l in warned:  # runtime after 1.1.6: a rule its chunk was compiled without
+            p(f"  {l[:200]}")
         chunks = OrderedDict()
         for l in gf:
             name, rules = l[len("[gamefix] "):].split(": ", 1)
@@ -62,7 +65,7 @@ def main():
                 p(f"  rules in {gamefix_src}: {len(names)}; applied: {len(names) - len(missing)}; NOT applied: {missing or 'none'}")
             except OSError as e:
                 p(f"  (can't read {gamefix_src}: {e})")
-    if not gf:
+    if not gf and not warned:
         p("\n-- game build and gamefix")
         p("  no [gamefix] lines: the game's code came from the compiled cache (rules are logged when it is"
           " compiled, i.e. after a game or runtime update); look at an earlier log of the same build")

@@ -45,6 +45,8 @@ logs of runtime 0.5x to 1.1.6 (Oct-Nov 2026). The runtime's code (krappaU/pokero
   at the log's commit (`git show <commit>:runtime/src/gamefix.c`), not today's file: rules added later
   are naturally absent from older builds. A rule that stopped applying means the game changed that
   code: its own code runs (no breakage), but the optimisation/fix is gone; report it.
+- Builds after 1.1.6 say so themselves: `[gamefix] WARNING <chunk>.js: "<rule>" not applied: the game
+  changed that code` (or `matched N of M places`), logged when the rule's chunk is compiled without it.
 - First start after an update: `has no compiled code yet`, `N of N modules compiled in ~20-27 s`,
   script `evaluated after ~35-45 s`, slow frames of 20+ s and `[watchdog] main loop stuck for 5-6 s`.
   Once per update; later starts take ~18-21 s.
