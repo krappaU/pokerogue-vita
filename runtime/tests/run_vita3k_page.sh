@@ -12,7 +12,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 NAME=${1:?usage: tests/run_vita3k_page.sh <name> [timeout]}
-TIMEOUT=${2:-240}
+# 600 s: Vita3K 4478 under Xvfb's software GL draws the phaser page at ~0.7 fps (1.6 s per buffer
+# swap; 4201 took ~3.4 min for it); it reached 22 of 32 checks in 240 s. A crash ends a page at once.
+TIMEOUT=${2:-600}
 VPK=build-vita/pokerogue-$(cat VERSION).vpk
 V3K=.cache/vita3k                       # emulator (scripts/get_vita3k.sh)
 OUT=$PWD/.cache/test-vita3k/$NAME       # fresh emulator home per run: log, screenshot

@@ -1885,3 +1885,7 @@ GL is Mesa 25.2.8 llvmpipe, "Max core profile version: 4.5"; Vita3K now asks for
 With MESA_GL_VERSION_OVERRIDE=4.6 MESA_GLSL_VERSION_OVERRIDE=460 build 4478 creates its context,
 installs and boots the .vpk; scripts/test_vita3k.sh smoke passes (boot check). Both launchers
 (tests/run_vita3k_page.sh, scripts/run_vita3k.sh) set the override, and the pin moves to 4478.
+The first CI run with it passed the smoke (43/43) and shaders (7/7) pages; the phaser page timed out
+after 22 of 32 checks with none failing: 4478 draws it at ~0.7 fps under llvmpipe (1.6 s per buffer
+swap), where 4201 finished it in ~3.4 min. Emulator speed means nothing for the console, so a page
+now gets 600 s instead of 240 (a crash still ends it at once).
