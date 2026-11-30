@@ -1,0 +1,1 @@
+[gamefix] WARNING egg-Pk7rTstE.js: "hatched Pokemon build their battle info on use (hatch)" not applied: the game changed that code (its own code runs)

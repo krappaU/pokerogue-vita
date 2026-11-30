@@ -58,6 +58,18 @@ if [ "$status" != finished ] || ! grep -q '^\[test\] DONE .*failed=0$' "$LOG" ||
   tail -40 "$LOG" 2>/dev/null || cat "$OUT/stdout.txt"
   exit 1
 fi
+# gamefix's warnings (a rule its chunk was compiled without) are exactly the page's expect-log.txt
+# lines that start with "[gamefix] WARNING": a test chunk named like the game's must get every rule.
+# Only the first start compiles; the second loads the compiled code and logs none.
+if [ "$pass" = 1 ]; then
+  want=$(grep -F '[gamefix] WARNING' "tests/$NAME/expect-log.txt" 2>/dev/null | sort -u)
+  got=$(grep -F '[gamefix] WARNING' "$LOG" | sort -u)
+  if [ "$want" != "$got" ]; then
+    echo "== $NAME: FAILED: gamefix warnings differ from tests/$NAME/expect-log.txt:"
+    diff <(echo "$want") <(echo "$got")
+    exit 1
+  fi
+fi
 # A page that loads Phaser must get every checked fast path (js/fastpath.js logs which).
 if grep -q "^\[fastpath\].*left to Phaser" "$LOG"; then
   echo "== $NAME: FAILED: fast paths not installed:"

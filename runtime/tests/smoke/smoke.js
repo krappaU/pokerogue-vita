@@ -163,6 +163,11 @@ async function run() {
     eq(m.answer, 42);
     eq(m.default(21), 42);
   });
+  await check("gamefix: a chunk without a rule's code loads unchanged (the log names the rule: expect-log.txt)", async () => {
+    const m = await import("./assets/egg-Pk7rTstE.js");
+    eq(new m.EggHatch().generatePlayerPokemon(), 1);
+    eq((await import("./assets/egg-Pk7rTstF.js")).hatched, 1, "a chunk of the same name without the rule's marker");
+  });
   await check("net: import() of a bundler-style chunk (compiled code without source)", async () => {
     const m = await import("./assets/chunk-Ab_d-1xY.js");
     eq(m.twice(4), 8, "function");

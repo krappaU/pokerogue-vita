@@ -4,7 +4,8 @@
 // rewrites the game's shaders. Each rewrite is an exact piece of the minified bundle with the
 // variable names left open (@1..@9 and @A..@Z stand for an identifier; a repeated one is the same
 // name; different ones may be the same name too, as a minifier reuses short names). If the
-// game changes that code, nothing matches and its own code runs. config.txt gamefix=0 turns them off.
+// game changes that code, nothing matches and its own code runs; the log then has a "[gamefix] WARNING"
+// line for that rule when its chunk is compiled. config.txt gamefix=0 turns them off.
 //
 // sprite colours: PokeRogue's sprite pipeline (src/pipelines/sprite.ts) builds four 128-value colour
 // arrays per Pokémon sprite per frame with 128 `arr.splice(arr.length, 0, ...four)` calls. For a
@@ -161,6 +162,8 @@ typedef struct {
     const char *before; // must also occur, with the same names, in the 800 bytes before the match
     const char *marker; // a chunk without this text is skipped quickly
     int max;            // matches to rewrite (0: one; a second copy would be a different game build)
+    const char *chunk;  // the chunk it is for ("battle-scene" for assets/battle-scene-HASH.js): when that
+                        // chunk is compiled without it, the log says so (the game changed that code)
 } fix;
 
 static const fix FIXES[] = {
@@ -169,7 +172,7 @@ static const fix FIXES[] = {
      "this.set4fv(`baseVariantColors`,@2.flat()).set4fv(`variantColors`,@4.flat())",
      "else @2=@4=globalThis.__pkrZero128;"
      "this.set4fv(`baseVariantColors`,@2).set4fv(`variantColors`,@4)",
-     "@3=[0,0,0,0],@2=[],@4=[];", "baseVariantColors", 0},
+     "@3=[0,0,0,0],@2=[],@4=[];", "baseVariantColors", 0, "battle-scene"},
     {"sprite colours (no fusion)",
      "@1=[0,0,0,0],@2=[],@3=[];for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
@@ -178,7 +181,7 @@ static const fix FIXES[] = {
      "else for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
      "this.set4fv(`spriteColors`,@2).set4iv(`fusionSpriteColors`,@3)",
-     NULL, "baseVariantColors", 0},
+     NULL, "baseVariantColors", 0, "battle-scene"},
     {"shiny colours kept",
      "&&Object.hasOwn(@1,@2)){let @3=Object.keys(@1[@2]);for(let @4=0;@4<32;@4++)if(@4<@3.length){"
      "let @5=Array.from(Object.values(@6(@3[@4]))),@7=Array.from(Object.values(@6(@1[@2][@3[@4]])));"
@@ -190,7 +193,7 @@ static const fix FIXES[] = {
      "@8.splice(@8.length,0,...@5.map(@A=>@A/255)),@9.splice(@9.length,0,...@7.map(@B=>@B/255))}"
      "else @8.splice(@8.length,0,...@C),@9.splice(@9.length,0,...@C);"
      "typeof pkrK===`object`&&pkrK&&globalThis.__pkrMemo.set(pkrK,[@8,@9])}}else ",
-     "@C=[0,0,0,0],@8=[],@9=[];", "baseVariantColors", 0},
+     "@C=[0,0,0,0],@8=[],@9=[];", "baseVariantColors", 0, "battle-scene"},
     {"arena tints per frame",
      ".setBoolean(`isOutside`,@1.arena.isOutside()).set3fv(`overrideTint`,@2().map(@3=>@3/255))"
      ".set3fv(`dayTint`,@1.arena.getDayTint().map(@4=>@4/255)).set3fv(`duskTint`,@1.arena.getDuskTint().map(@5=>@5/255))"
@@ -201,7 +204,7 @@ static const fix FIXES[] = {
      "tc:@7(@1.arena.terrainType).map(@8=>@8/255)})).o).set3fv(`overrideTint`,this.__pkrT.ot)"
      ".set3fv(`dayTint`,this.__pkrT.d).set3fv(`duskTint`,this.__pkrT.du).set3fv(`nightTint`,this.__pkrT.n)"
      ".set3fv(`terrainColor`,this.__pkrT.tc)",
-     NULL, "terrainColorRatio", 0},
+     NULL, "terrainColorRatio", 0, "battle-scene"},
     {"arena uniforms once per frame",
      "let @1=@2.pipelineData,@3=!!@1.ignoreTimeTint,@4=@1.terrainColorRatio??0,"
      "@5=@6.currentBattle?.waveIndex?(@6.currentBattle.waveIndex+@6.waveCycleOffset)%40/40:@7();this.set1f(`time`,@5)",
@@ -210,11 +213,11 @@ static const fix FIXES[] = {
      "pkrS=this.__pkrS,pkrF=this.game.loop.frame;"
      "if(pkrS&&pkrS.f===pkrF&&pkrS.s===this.currentShader&&pkrS.m===@3&&pkrS.v===@4&&pkrS.y===@5)return;"
      "this.flush();this.__pkrS={f:pkrF,s:this.currentShader,m:@3,v:@4,y:@5};this.set1f(`time`,@5)",
-     NULL, "terrainColorRatio", 0},
+     NULL, "terrainColorRatio", 0, "battle-scene"},
     {"arena sprites drawn together",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&this.flush()}",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&!(this.__pkrS&&this.name===`FieldSprite`)&&this.flush()}",
-     NULL, "terrainColorRatio", 0},
+     NULL, "terrainColorRatio", 0, "battle-scene"},
     {"item list cursor without a rebuild",
      "processModifierTransferModeUpDownInput(@1){let @2=!1,@3=this.options[this.optionsCursor];"
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&(@3!==4e3&&(this.transferQuantities[@3]=this.transferQuantitiesMax[@3]),"
@@ -222,24 +225,24 @@ static const fix FIXES[] = {
      "processModifierTransferModeUpDownInput(@1){let @2=!1,@3=this.options[this.optionsCursor];"
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&@3!==4e3&&this.transferQuantities[@3]!==this.transferQuantitiesMax[@3]&&"
      "(this.transferQuantities[@3]=this.transferQuantitiesMax[@3],this.updateOptions()),@2=this.moveOptionCursor(@1),@2}",
-     NULL, "processModifierTransferModeUpDownInput", 0},
+     NULL, "processModifierTransferModeUpDownInput", 0, "loading-scene"},
     {"a reset destroys the old battle",
      "this.children.removeAll(!0),this.game.domContainer.innerHTML=``,this.launchBattle()",
      "globalThis.__pkrDestroyAll(this.children),this.game.domContainer.innerHTML=``,this.launchBattle()",
-     NULL, "launchBattle", 0},
+     NULL, "launchBattle", 0, "battle-scene"},
     {"time-of-day widget unsubscribes when destroyed",
      "this.add(this.timeOfDayIcons),@1.eventTarget.addEventListener(`onEncounterPhase`,this.onEncounterPhaseEvent))}getBackTweens(){",
      "this.add(this.timeOfDayIcons),@1.eventTarget.addEventListener(`onEncounterPhase`,this.onEncounterPhaseEvent))}"
      "preDestroy(){@1.eventTarget.removeEventListener(`onEncounterPhase`,this.onEncounterPhaseEvent),super.preDestroy()}getBackTweens(){",
-     NULL, "TimeOfDayWidget", 0},
+     NULL, "TimeOfDayWidget", 0, "battle-scene"},
     {"hatched Pokemon build their battle info on use (hatch)",
      "generatePlayerPokemon(){",
      "generatePlayerPokemon(){return globalThis.__pkrHatch(()=>this.__pkrGenPlayer())}__pkrGenPlayer(){",
-     NULL, "generatePlayerPokemonHelper", 0},
+     NULL, "generatePlayerPokemonHelper", 0, "egg"},
     {"hatched Pokemon build their battle info on use (init)",
      "this.initBattleInfo(),@1.fieldUI.addAt(this.battleInfo,0);let getSprite=",
      "globalThis.__pkrInfoInit(this,@1.fieldUI)||(this.initBattleInfo(),@1.fieldUI.addAt(this.battleInfo,0));let getSprite=",
-     NULL, "initBattleInfo", 0},
+     NULL, "initBattleInfo", 0, "loading-scene"},
     {"item bar icons kept",
      "updateModifiers(@1,@2=!1){this.removeAll(!0);let @3=@1.filter(@1=>@1.isIconVisible()),@4=@3.filt"
      "er(@1=>!@1.pokemonId).sort(modifierSortFunc),@5=@3.filter(@1=>@1.pokemonId).sort(modifierSortFun"
@@ -260,7 +263,7 @@ static const fix FIXES[] = {
      "hideTooltip(),this.modifierCache&&this.modifierCache.length>@7&&this.updateModifierOverflowVisib"
      "ility(!1)})});for(let @1 of this.getAll())this.sendToBack(@1);globalThis.__pkrModBarEnd(this),th"
      "is.modifierCache=@1}updateModifierOverflowVisibility(",
-     NULL, "updateModifierOverflowVisibility", 0},
+     NULL, "updateModifierOverflowVisibility", 0, "loading-scene"},
     {"system save parsed with fewer calls",
      "JSON.parse(@7,(@1,@2)=>{if(@1===`gameStats`)return new @3(@2);if(@1===`eggs`){let @1=[];@2===null&&(@2=[]);"
      "for(let @4 of @2)@1.push(new @5(@4));return @1}return @1===`ribbons`?@6.fromJSON(@2):@1.endsWith(`Attr`)&&"
@@ -269,7 +272,7 @@ static const fix FIXES[] = {
      "for(let @4 of @2)@1.push(new @5(@4));return @1}return @1===`ribbons`?@6.fromJSON(@2):@1.endsWith(`Attr`)&&"
      "![`natureAttr`,`abilityAttr`,`passiveAttr`].includes(@1)?BigInt(@2??0):@2},"
      "[`gameStats`,`eggs`,`ribbons`],`Attr`,[`natureAttr`,`abilityAttr`,`passiveAttr`])",
-     NULL, "parseSystemData", 0},
+     NULL, "parseSystemData", 0, "battle-scene"},
     // The game parses each move's animation (battle-anims/<move>.json: AnimConfig frames) once and
     // keeps it for the session: ~0.5 MB of JS a wave late in a run (log256). js/sprite_gc.js drops
     // those of moves no Pokemon in either party has at a new biome; the game loads them again
@@ -278,7 +281,7 @@ static const fix FIXES[] = {
     {"move animations reachable for unloading",
      "function initMoveAnim(@1){return new Promise(@2=>{if(@3.has(@1)){",
      "function initMoveAnim(@1){globalThis.__pkrMoveAnims=@3;return new Promise(@2=>{if(@3.has(@1)){",
-     NULL, "initMoveAnim", 0},
+     NULL, "initMoveAnim", 0, "loading-scene"},
     // The starter select screen loads the cursor's species and plays its sprite when the load is
     // done (updateSprite), without cancelling an earlier request. loadAssets first awaits the
     // species' variant colours, so moving on quickly can finish an earlier species after a later
@@ -289,32 +292,32 @@ static const fix FIXES[] = {
      "updateSprite(@1,@2,@3,@4,@5){@1.loadAssets(@2,@3,@4,@5,!0).then(()=>{this.pokemonSprite.play(",
      "updateSprite(@1,@2,@3,@4,@5){let pkrT=this.__pkrSpriteTicket=(this.__pkrSpriteTicket|0)+1;"
      "@1.loadAssets(@2,@3,@4,@5,!0).then(()=>{if(this.__pkrSpriteTicket!==pkrT)return;this.pokemonSprite.play(",
-     NULL, "updateSprite", 0},
+     NULL, "updateSprite", 0, "battle-scene"},
     {"enemy move choice remembers what it asks again",
      "getNextMove(){let @1=this.getMoveQueue();",
      "getNextMove(){return globalThis.__pkrAIChoice(this,()=>this.__pkrNextMove())}__pkrNextMove(){let @1=this.getMoveQueue();",
-     NULL, "getNextMove", 0},
+     NULL, "getNextMove", 0, "loading-scene"},
     {"enemy move choice keeps the speed order",
      "function sortInSpeedOrder(@1){let @2=groupPokemon(@1);return shufflePokemonList(@2),sortBySpeed(@2),@2.flat()}",
      "function sortInSpeedOrder(@1){return globalThis.__pkrSpeedOrder(@1,()=>{let @2=groupPokemon(@1);"
      "return shufflePokemonList(@2),sortBySpeed(@2),@2.flat()})}",
-     NULL, "sortInSpeedOrder", 0},
+     NULL, "sortInSpeedOrder", 0, "loading-scene"},
     {"speed order sorts with each speed once",
      "@1.sort((@2,@3)=>{let @4=getPokemon(@2[0]).getEffectiveStat(5);return getPokemon(@3[0]).getEffectiveStat(5)-@4})",
      "globalThis.__pkrSpeedSort(@1,getPokemon)",
-     NULL, "sortBySpeed", 0},
+     NULL, "sortBySpeed", 0, "loading-scene"},
     {"starter tooltips replaced, not added (ability, passive)",
      "this.pokemonAbilityText.off(`pointerover`),this.pokemonPassiveText.off(`pointerover`)",
      "this.pokemonAbilityText.off(`pointerover`).off(`pointerout`),this.pokemonPassiveText.off(`pointerover`).off(`pointerout`)",
-     NULL, "pokemonAbilityText", 2},
+     NULL, "pokemonAbilityText", 2, "battle-scene"},
     {"starter tooltips replaced, not added (candy, Pokedex page)",
      "this.pokemonCandyContainer.on(`pointerover`,",
      "this.pokemonCandyContainer.off(`pointerover`).off(`pointerout`).on(`pointerover`,",
-     NULL, "pokemonCandyContainer", 0},
+     NULL, "pokemonCandyContainer", 0, "battle-scene"},
     {"starter tooltips replaced, not added (candy)",
      "this.pokemonCandyContainer.setVisible(!0).on(`pointerover`,",
      "this.pokemonCandyContainer.setVisible(!0).off(`pointerover`).off(`pointerout`).on(`pointerover`,",
-     NULL, "pokemonCandyContainer", 0},
+     NULL, "pokemonCandyContainer", 0, "battle-scene"},
     {"starter icons kept, not remade",
      "this.icon&&(this.remove(this.icon),this.icon.destroy()),this.icon=@1.add.sprite(-2,2,this.species.getIconAtlasKey(@2,@3,@4))"
      ".setScale(.5).setOrigin(0).setFrame(this.species.getIconId(@5,@2,@3,@4)).setTint(0),this.checkIconId(@5,@2,@3,@4),"
@@ -326,22 +329,22 @@ static const fix FIXES[] = {
      "this.species.getIconAtlasKey(@2,@3,@4)).setScale(.5).setOrigin(0).setFrame(this.species.getIconId(@5,@2,@3,@4)).setTint(0)),"
      "this.checkIconId(@5,@2,@3,@4),this.add(this.icon),[this.label,...this.shinyIcons,this.hiddenAbilityIcon,this.favoriteIcon,"
      "this.classicWinIcon,this.candyUpgradeIcon,this.candyUpgradeOverlayIcon].forEach(",
-     NULL, "checkIconId", 0},
+     NULL, "checkIconId", 0, "battle-scene"},
     {"icon loops: destroyed icons dropped, hidden ones left",
      "for(let[@1,@2]of this.icons)@1.y=@2.restY+this.getCurrentOffset(@2.mode)",
      "globalThis.__pkrIconSync(this)",
-     NULL, "updateJumpIcons", 2},
+     NULL, "updateJumpIcons", 2, "loading-scene"},
     {"starter slots from one starter list",
      "for(let @1=0;@1<81;@1++){let @2=calcStarterContainerPosition(@1),@3=new StarterContainer(@4.getAllStarters()[@1])",
      "for(let @1=0,pkrA=@4.getAllStarters();@1<81;@1++){let @2=calcStarterContainerPosition(@1),@3=new StarterContainer(pkrA[@1])",
-     NULL, "calcStarterContainerPosition", 0},
+     NULL, "calcStarterContainerPosition", 0, "battle-scene"},
     {"starter filters read once per filtering",
      "filterStarters(){this.filteredStarterIds=@1.getAllStarters().filter(",
      "filterStarters(){let pkrB=this.filterBar,pkrG=pkrB.getVals,pkrH=Object.hasOwn(pkrB,`getVals`),pkrM=new Map;"
      "pkrB.getVals=function(pkrK){let pkrV=pkrM.get(pkrK);return pkrV===void 0&&pkrM.set(pkrK,pkrV=pkrG.call(this,pkrK)),pkrV};"
      "try{return this.pkrFilterStarters()}finally{pkrH?pkrB.getVals=pkrG:delete pkrB.getVals}}"
      "pkrFilterStarters(){this.filteredStarterIds=@1.getAllStarters().filter(",
-     NULL, "filteredStarterIds", 0},
+     NULL, "filteredStarterIds", 0, "battle-scene"},
 };
 #define NFIX (int)(sizeof FIXES / sizeof FIXES[0])
 
@@ -414,8 +417,43 @@ static size_t expanded_len(const char *t, const caps *c) {
 }
 
 // The fixed source (malloc'd, *out_len set), or NULL when nothing applies.
+// "battle-scene" of ".../assets/battle-scene-AbC123_x.js" (the bundler's hash dropped), else "".
+static void chunk_name(const char *url, char *out, size_t n) {
+    out[0] = 0;
+    if (!module_chunk_url(url)) return;
+    const char *b = strrchr(url, '/') + 1;
+    size_t l = strlen(b) - 12; // "-" + 8-character hash + ".js"
+    if (l >= n) return;
+    memcpy(out, b, l), out[l] = 0;
+}
+
+// A rule that no longer finds its code changes nothing (the game's own code runs), so it only
+// shows here: one line per rule its chunk was compiled without. Compiling happens once per game
+// update (later starts load the compiled code), so it is in the log of that first start.
+// The chunk is the one with at least one of its rules' markers: a build can have more chunks of a
+// name (2026-11-30: a 0 KB loading-scene-Bd_SGN5S.js beside the real one). A chunk that lost
+// every marker of its rules would go unreported.
+static void warn_missed(const char *url, const int *hits, const bool *has_marker) {
+    char name[64];
+    chunk_name(url, name, sizeof name);
+    if (!name[0]) return;
+    bool ours = false;
+    for (int f = 0; f < NFIX && !ours; f++) ours = has_marker[f] && !strcmp(FIXES[f].chunk, name);
+    if (!ours) return;
+    const char *base = strrchr(url, '/') + 1;
+    for (int f = 0; f < NFIX; f++) {
+        const fix *x = &FIXES[f];
+        int max = x->max > 0 ? x->max : 1;
+        if (strcmp(x->chunk, name) || hits[f] >= max) continue;
+        if (hits[f]) host_log("[gamefix] WARNING %s: \"%s\" matched %d of %d places: the game changed that code", base, x->name, hits[f], max);
+        else host_log("[gamefix] WARNING %s: \"%s\" not applied: the game changed that code (its own code runs)", base, x->name);
+    }
+}
+
 char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_len) {
     if (g_cfg.no_gamefix || !src) return NULL;
+    int hits_of[NFIX];
+    memset(hits_of, 0, sizeof hits_of);
     // Cheap test first: every chunk passes through here.
     bool has_marker[NFIX], any = false;
     for (int f = 0; f < NFIX; f++) {
@@ -468,8 +506,10 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
             s = in + next - 1;
             hits++;
         }
+        hits_of[f] = hits;
         if (hits) snprintf(applied + strlen(applied), sizeof applied - strlen(applied), "%s%s", applied[0] ? ", " : "", x->name);
     }
+    warn_missed(url, hits_of, has_marker);
     if (!cur) return NULL;
     const char *base = strrchr(url, '/');
     host_log("[gamefix] %s: %s", base ? base + 1 : url, applied);

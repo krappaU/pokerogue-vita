@@ -1897,3 +1897,19 @@ AppImage's loader finds no device) on the ci/vita3k-4478 branch.
 On Vulkan, 4478 passed every page in CI (phaser 32/32, shaders 7/7, smoke 43/43) and the Vita3K job
 took 2 min 50 s (4201 on OpenGL: 7 min). Main now pins 4478 with Vulkan as the tests' default
 renderer (VITA3K_BACKEND=OpenGL for the old way).
+
+### A gamefix rule that stops matching is reported (2026-11-30, after 1.1.6)
+From the 2026-11 code review: a rule whose code the game changed applied nowhere and said nothing
+(the game's own code runs, so only the per-chunk "[gamefix] <chunk>: <rules>" line was shorter).
+Each rule now names its chunk (battle-scene, loading-scene, egg); when that chunk is compiled
+without the rule, the log gets `[gamefix] WARNING <chunk>: "<rule>" not applied: the game changed
+that code` (or "matched N of M places" for the two-place rules). Compiling happens once per game
+update, so the line is in the log of the first start after it. tests/extended's report fails on one.
+- The live client of 2026-11-30 (index-DfAjSomQ, battle-scene-Bssq5EFj, loading-scene-Cc7TO1w9,
+  egg-NfoxcPzD): all 25 rules applied. It also has a second, 0 KB loading-scene-Bd_SGN5S.js: the
+  first version warned eight times for it. The chunk checked is the one holding at least one of its
+  rules' markers; a chunk that lost every marker would still go unreported.
+- tests/smoke: an egg-named chunk with the hatch rule's marker but not its code gives exactly the
+  expected warning (tests/smoke/expect-log.txt; run_page.sh compares the first start's warnings),
+  and another egg-named chunk without markers gives none. With the expected line removed the page
+  fails.

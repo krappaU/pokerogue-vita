@@ -4,9 +4,9 @@
 # per scenario how far the bot got and why it stopped, JS errors, the game's own error lines,
 # out-of-memory lines, stalls, the slowest frames, memory, sprite unloading and the gamefix rules
 # that applied. Exit status 1 if a scenario failed: no "[bot] done" line, the bot stuck or erring,
-# an uncaught JS error or rejection, an out-of-memory line, or a scenario that should have reached
-# its target and didn't (the game over one may also end at the title), or a wave-199 run that didn't
-# end in a victory.
+# an uncaught JS error or rejection, an out-of-memory line, a gamefix rule not applied (the game
+# changed its code), or a scenario that should have reached its target and didn't (the game over
+# one may also end at the title), or a wave-199 run that didn't end in a victory.
 # Usage: report.py <dir> <scenario>...
 import collections
 import json
@@ -48,7 +48,9 @@ for name in names:
     mem = [l for l in lines if l.startswith("[mem] running: heap in use")]
     gcs = [l for l in after if l.startswith("[gc]")]
     sprites = [l for l in lines if l.startswith("[sprites]")]
-    fixes = sorted({x.strip() for l in lines if l.startswith("[gamefix]") for x in l.split(":", 1)[1].split(",")})
+    fixes = sorted({x.strip() for l in lines if l.startswith("[gamefix]") and not l.startswith("[gamefix] WARNING")
+                    for x in l.split(":", 1)[1].split(",")})
+    missed = [l for l in lines if l.startswith("[gamefix] WARNING")]
     reason = bot.get("reason") if bot else "no [bot] done line"
     ok_reasons = ALLOWED.get(name, {"target"})
     problems = []
@@ -63,6 +65,8 @@ for name in names:
         problems.append(f"{len(js)} uncaught JS errors/rejections")
     if oom:
         problems.append(f"{len(oom)} out-of-memory lines")
+    if missed:
+        problems.append(f"{len(missed)} gamefix rules not applied (the game changed their code)")
     status = "FAIL" if problems else "pass"
     if problems:
         failed.append(name)
@@ -105,6 +109,8 @@ for name in names:
     for l in sprites:
         d.append(f"- `{l[:200]}`")
     d.append(f"- gamefix rules applied: {len(fixes)}")
+    for l in missed:
+        d.append(f"- `{l[:200]}`")
     d.append("")
     details += d
 
