@@ -14,5 +14,5 @@ TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
   for d in tests/*/; do [ -f "$d/index.html" ] && TESTS+=("$(basename "$d")"); done # (not tests/extended: no page)
 fi
-docker run --rm "${DOCKER_USER[@]}" --init -v "$PWD":/w -w /w pkrb-vita3k bash -c \
+docker run --rm "${DOCKER_USER[@]}" --init -e VITA3K_BACKEND -v "$PWD":/w -w /w pkrb-vita3k bash -c \
   'rc=0; for t in "$@"; do tests/run_vita3k_page.sh "$t" || rc=1; done; exit $rc' _ "${TESTS[@]}"
