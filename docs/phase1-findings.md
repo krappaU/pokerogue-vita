@@ -1889,3 +1889,8 @@ The first CI run with it passed the smoke (43/43) and shaders (7/7) pages; the p
 after 22 of 32 checks with none failing: 4478 draws it at ~0.7 fps under llvmpipe (1.6 s per buffer
 swap), where 4201 finished it in ~3.4 min. Emulator speed means nothing for the console, so a page
 now gets 600 s instead of 240 (a crash still ends it at once).
+With 600 s it reached 27 of 32 checks (none failing) before the five pipeline probes, at 2-4 s a
+frame: 4478 on llvmpipe is several times slower than 4201, too slow for every push. The pin went
+back to 4201 the same day (the override and the 600 s stay, harmless there); 4478 is tried on
+Vita3K's Vulkan renderer (Mesa's lavapipe: VK_DRIVER_FILES must name lvp_icd.json, or the
+AppImage's loader finds no device) on the ci/vita3k-4478 branch.
