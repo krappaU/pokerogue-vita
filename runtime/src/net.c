@@ -194,6 +194,38 @@ void net_set_origin(const char *page_url) {
     snprintf(origin, sizeof origin, "%.*s", (int)(p ? p - page_url : (long)strlen(page_url)), page_url);
 }
 
+// A proxy for every request ("" = none): config.txt proxy=, else the console's Wi-Fi setting
+// (Settings > Network > Wi-Fi > the network > Advanced > Proxy Server), which the system browser
+// uses but our own sockets don't. For networks that only let a proxy out (2026-12-05: the owner on
+// an in-flight network that couldn't reach pokerogue.net). HTTPS goes through it with CONNECT, so
+// the TLS connection is still with the site itself.
+static char proxy[300];
+
+static void find_proxy(void) {
+    const char *from = "config.txt";
+    if (g_cfg.proxy && strcmp(g_cfg.proxy, "off")) {
+        snprintf(proxy, sizeof proxy, "%s", g_cfg.proxy);
+    }
+#ifdef __vita__
+    else if (!g_cfg.proxy) {
+        SceNetCtlInfo mode, server, port;
+        int rc = sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_HTTP_PROXY_CONFIG, &mode);
+        if (rc >= 0 && mode.http_proxy_config && sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_HTTP_PROXY_SERVER, &server) >= 0 &&
+            server.http_proxy_server[0] && sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_HTTP_PROXY_PORT, &port) >= 0) {
+            snprintf(proxy, sizeof proxy, "http://%s:%u", server.http_proxy_server, port.http_proxy_port);
+            from = "the console's Wi-Fi settings";
+        } else if (rc < 0) {
+            host_log("[net] no proxy setting to read (0x%08x: not connected yet?)", rc);
+        }
+    }
+#endif
+    if (proxy[0]) {
+        // The address only: a user:password@ part stays out of the log (and the uploaded copy).
+        const char *at = strrchr(proxy, '@'), *scheme = strstr(proxy, "://");
+        host_log("[net] proxy from %s: %.*s%s", from, scheme ? (int)(scheme + 3 - proxy) : 0, proxy, at ? at + 1 : scheme ? scheme + 3 : proxy);
+    }
+}
+
 void net_init(void) {
 #ifdef __vita__
     sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
@@ -208,6 +240,7 @@ void net_init(void) {
     RAND_set_rand_method(&vita_rand);
 #endif
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    find_proxy();
     multi = curl_multi_init();
     net_set_origin(g_cfg.base_url);
     // PKR_CA_FILE (Linux) tests the same in-memory path the Vita uses.
@@ -463,6 +496,7 @@ static int trace_cb(CURL *h, curl_infotype type, char *data, size_t size, void *
 }
 
 static void apply_common_opts(CURL *e) {
+    if (proxy[0]) curl_easy_setopt(e, CURLOPT_PROXY, proxy);
     if (g_cfg.net_trace) {
         curl_easy_setopt(e, CURLOPT_DEBUGFUNCTION, trace_cb);
         curl_easy_setopt(e, CURLOPT_VERBOSE, 1L);

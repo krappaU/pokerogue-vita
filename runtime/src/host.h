@@ -45,6 +45,7 @@ typedef struct {
     const char *dev_server;  // config.txt devserver=<url>: log upload (devtools.c)
     const char *dev_key;     // config.txt devkey=<secret>, sent with each log
     const char *dev_builds;  // config.txt devbuilds=<url of build.json> or off: test builds
+    const char *proxy;       // config.txt proxy=<url> or off (NULL: the console's own proxy setting, net.c)
 } host_config;
 
 extern host_config g_cfg;

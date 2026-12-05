@@ -932,6 +932,9 @@ static void save_screenshot(const char *path) {
 //   bench=shaders                   dev builds: the shader benchmark (bench/) instead of the game; its log
 //                                   goes to the log server by itself, marked "shader benchmark" (also a
 //                                   mode of the start screen)
+//   proxy=http://host:8080          every request through this proxy (also socks5h://host:1080, with
+//                                   user:password@ if it needs them); proxy=off: none. Without the
+//                                   key, the proxy set in the console's Wi-Fi settings, if any
 // Debug builds' start screen switches gamefix, shaderfix, precompile, sample, hud, gpuprofile,
 // plainshaders and nettrace, writing them here.
 // Dev builds only (devtools.c):
@@ -1120,6 +1123,8 @@ static void load_config_file(void) {
             g_cfg.dev_key = strdup(v);
         } else if (!strcmp(k, "devbuilds") && v[0]) {
             g_cfg.dev_builds = strdup(v);
+        } else if (!strcmp(k, "proxy") && v[0]) {
+            g_cfg.proxy = strdup(v);
         }
     }
     fclose(f);

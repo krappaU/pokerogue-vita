@@ -1913,3 +1913,13 @@ update, so the line is in the log of the first start after it. tests/extended's 
   expected warning (tests/smoke/expect-log.txt; run_page.sh compares the first start's warnings),
   and another egg-named chunk without markers gives none. With the expected line removed the page
   fails.
+
+### A proxy for networks that only let one out (2026-12-05, after 1.1.6)
+The owner on an in-flight network that couldn't reach pokerogue.net. The app now sends every request
+through a proxy when there is one: `proxy=http://host:port` in config.txt (or `socks5h://`, with
+`user:password@` if needed; the log shows the address without them), else the proxy set in the
+console's own Wi-Fi settings (read with sceNetCtlInetGetInfo; the system browser uses it, our
+sockets didn't). `proxy=off` ignores the console's setting. HTTPS goes through it with CONNECT, so
+TLS is still with pokerogue.net. Desktop, through a CONNECT proxy that logs its tunnels: the live
+game loaded to its login screen, 24 tunnels to pokerogue.net:443, "[net] proxy from config.txt:
+http://127.0.0.1:8888". The console's setting is not tried yet (no proxy on hand here).
