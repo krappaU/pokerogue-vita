@@ -1936,3 +1936,15 @@ index-DfAjSomQ from compiled code. No errors, no failed allocation; ended at the
   (a 4.2 s collection in the same frame) and 2.6 s. So it is at least 0.5 s per load (log203,
   1.0.10: 650-900 ms); the sampler was off, so no exact share. A session with the profiler on
   (sample=1) and a retry would give it.
+
+### 1.1.6 (aa00a01) over 40 minutes, waves 13-50 (log267, 2026-12-05)
+The newest dev build (gamefix warnings, proxy) on its second or later start: code from the compiled
+cache (the first start's log, with the gamefix lines, was rotated out before the log server's
+address was fixed). Waves 13-50 of one run in 40 minutes, two returns to the title early on, ended
+at the title after wave 50. No errors but the known "Texture key already in use: PRAS- Sketch +
+Lick" (a move background loaded twice, as in a browser), no failed allocation.
+- Memory flat: JS left by collections 22 -> 54 -> 60 -> 62 MB over 38 waves (log263: 47 -> 59 -> 59
+  over 28), heap in use peaked at 156 MB, decoded audio 10 MB, decoded images at most 0.2 MB.
+- Battle JS per frame: median p50 24.3 ms (log263: 25.3); slowest wave 37 (34 ms, 26 draw calls).
+- Loading the system save: each of the four loads has a "[stuck] 0.6 s" report in loadSystem (after
+  the parse this time: initParsedSystem, the version check), so a load is still over 0.6 s.
