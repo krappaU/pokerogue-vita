@@ -1923,3 +1923,16 @@ sockets didn't). `proxy=off` ignores the console's setting. HTTPS goes through i
 TLS is still with pokerogue.net. Desktop, through a CONNECT proxy that logs its tunnels: the live
 game loaded to its login screen, 24 tunnels to pokerogue.net:443, "[net] proxy from config.txt:
 http://127.0.0.1:8888". The console's setting is not tried yet (no proxy on hand here).
+
+### 1.1.6, a session of 28 minutes with three returns to the title (log264, 2026-11-26)
+Uploaded on 2026-12-02 (prev-run). Waves 49-55 of a run, then a new run to wave 10; game build
+index-DfAjSomQ from compiled code. No errors, no failed allocation; ended at the title.
+- Memory flat: JS left by collections 22 -> 55 -> 59 MB (log263: 47 -> 59 -> 59), heap in use peaked
+  at 167 MB, decoded audio at most 10 MB, decoded images at most 0.4 MB.
+- Battle JS per frame: median p50 21.1 ms (log263: 25.3, later waves).
+- The system save's parse on the console (gamefix "system save parsed with fewer calls", 1.0.11):
+  each of the three loads at the title still has a "[stuck] 0.5 s" report inside parseRevived, in
+  the reviver's EggData (the egg list, which the rule still revives), within slow frames of 4.2 s
+  (a 4.2 s collection in the same frame) and 2.6 s. So it is at least 0.5 s per load (log203,
+  1.0.10: 650-900 ms); the sampler was off, so no exact share. A session with the profiler on
+  (sample=1) and a retry would give it.
