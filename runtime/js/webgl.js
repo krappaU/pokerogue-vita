@@ -27,11 +27,14 @@
     // below were derived from Phaser 3's shaders, and with gl.c's per-draw copies they broke Phaser
     // 4's drawing (the field background cut off, black boxes behind transparent images and text):
     // Phaser 4's shaders stay as they are until rewrites are worked out for them.
-    const phaser4 = /#define SHADER_NAME \w*__(?:FRAGMENT|VERTEX)\b/.test(src);
+    // PokeRogue's own sprite shader has no such name (log279: Phaser 3's rewrites still reached it):
+    // the running Phaser decides too.
+    const phaser4 = rt.phaserMajor >= 4 || /#define SHADER_NAME \w*__(?:FRAGMENT|VERTEX)\b/.test(src);
     if (phaser4) {
       const r = fixPhaser4(src);
       if (r.applied.length) {
-        const line = "[shaderfix] Phaser 4 " + (/#define SHADER_NAME (\w+?)__/.exec(src) || [])[1] + ": " + r.applied.join(", ");
+        const name = (/#define SHADER_NAME (\w+?)(?:__|\s)/.exec(src) || [])[1] || (/spriteColors/.test(src) ? "PokeRogue sprite" : "a shader");
+        const line = "[shaderfix] Phaser 4 " + name + ": " + r.applied.join(", ");
         if (!shaderFixLogged.has(line)) shaderFixLogged.add(line), console.log(line);
       }
       src = r.src;
@@ -270,18 +273,45 @@
   // texture can sit on any of 16 units). So each array becomes separate samplers s_pkr0..s_pkr15,
   // constant indices s[k] become s_pkrk (GLSL ES only allows constant sampler indices anyway), and
   // the location/uniform calls below map the array back onto them.
-  const SAMPLER_ARRAY = /uniform\s+(?:(?:lowp|mediump|highp)\s+)?(sampler2D|samplerCube)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*;/g;
+  // Phaser 4 (1.1.9) sizes its array with a macro (uMainSampler[TEXTURE_COUNT], #define TEXTURE_COUNT
+  // 4) and reads it through a function-like one (#define ELSE_TEX_CASE(INDEX) ... uMainSampler[INDEX]
+  // ..., then ELSE_TEX_CASE(1)...): the number-only match missed both, the array reached vitaGL whole,
+  // and every sprite of a 4-texture batch read unit 0's atlas (1.1.7-1.1.8: Pokemon icons smeared
+  // across the screen, wrong images behind text). So sizes may name a #define, and a macro that
+  // indexes a split array by its parameter is expanded at each use.
+  const SAMPLER_ARRAY = /uniform\s+(?:(?:lowp|mediump|highp)\s+)?(sampler2D|samplerCube)\s+(\w+)\s*\[\s*(\w+)\s*\]\s*;/g;
   function splitSamplerArrays(src, arrays) {
-    src = src.replace(SAMPLER_ARRAY, (m, type, name, n) => {
-      arrays[name] = +n;
+    const defines = {};
+    for (const d of src.matchAll(/^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(\d+)[ \t]*$/gm)) defines[d[1]] = +d[2];
+    const size = (s) => (/^\d+$/.test(s) ? +s : defines[s]);
+    src = src.replace(SAMPLER_ARRAY, (m, type, name, s) => {
+      const n = size(s);
+      if (!(n > 0)) return m;
+      arrays[name] = n;
       const out = [];
-      for (let i = 0; i < +n; i++) out.push("uniform " + type + " " + name + "_pkr" + i + ";");
+      for (let i = 0; i < n; i++) out.push("uniform " + type + " " + name + "_pkr" + i + ";");
       return out.join(" ");
     });
-    for (const name of Object.keys(arrays))
-      src = src.replace(new RegExp("\\b" + name + "\\s*\\[\\s*(\\d+)\\s*\\]", "g"), (m, i) => name + "_pkr" + i);
+    const names = Object.keys(arrays);
+    if (!names.length) return src;
+    const indexed = new RegExp("\\b(?:" + names.join("|") + ")\\s*\\[\\s*(\\w+)\\s*\\]");
+    src = src.replace(/^([ \t]*)#[ \t]*define[ \t]+(\w+)\(\s*(\w+)\s*\)[ \t]*(.*)$/gm, (line, ind, macro, param, body) => {
+      const m = indexed.exec(body);
+      if (!m || m[1] !== param) return line;
+      const use = new RegExp("\\b" + macro + "\\s*\\(\\s*(\\w+)\\s*\\)", "g"), arg = new RegExp("\\b" + param + "\\b", "g");
+      pendingMacros.push([use, (u, a) => body.replace(arg, a)]);
+      return ind;
+    });
+    for (const [use, expand] of pendingMacros.splice(0)) src = src.replace(use, expand);
+    for (const name of names)
+      src = src.replace(new RegExp("\\b" + name + "\\s*\\[\\s*(\\w+)\\s*\\]", "g"), (m, i) => {
+        const k = size(i);
+        return k >= 0 ? name + "_pkr" + k : m;
+      });
     return src;
   }
+  const pendingMacros = [];
+  rt.splitSamplerArrays = splitSamplerArrays; // tests/smoke
   const nativeAttach = proto.attachShader, nativeLink = proto.linkProgram;
   const nativeGetUniformLocation = proto.getUniformLocation, nativeGetActiveUniform = proto.getActiveUniform;
   const nativeUniform1i = proto.uniform1i, nativeUniform1iv = proto.uniform1iv;

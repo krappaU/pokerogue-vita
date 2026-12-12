@@ -1994,3 +1994,18 @@ js/webgl.js now rounds both values before the tests and divides by max(a, 1e-6) 
 premultiplied texel's colour is 0 either way): no pixel the game means changes; the desktop's login
 screen matches headless Chromium's at the same time of day. Always on (corrections, not speed
 rewrites). Not yet confirmed on the console.
+
+### Phaser 4's texture array reached vitaGL whole (runtime 1.1.9, 2026-12-12)
+1.1.8 looked the same on the console as 1.1.7 (the owner; log279 shows its shader corrections
+compiled, so no stale cache). The cause was elsewhere: vitaGL compiles a sampler array as one sampler
+(only s[0] gets a texture; docs/development.md), and js/webgl.js splits each array into separate
+samplers. Its match wanted a number for the size, and Phaser 4 writes
+`uniform sampler2D uMainSampler[TEXTURE_COUNT]` (`#define TEXTURE_COUNT 4`) and reads it through a
+function-like macro (`#define ELSE_TEX_CASE(INDEX) ... uMainSampler[INDEX] ...`, then
+`ELSE_TEX_CASE(1)`...). So the array reached vitaGL whole and every image of a four-texture batch was
+read from unit 0's texture: Pokemon icons from another atlas, text and windows as other images. The
+desktop's GL handles the array, so it drew right. Now a size may name a #define and such macros are
+expanded at each use; Phaser 4 sets the split samplers to units 0-3 through the existing location
+mapping (checked on the desktop's live game). tests/smoke checks Phaser 4's exact form is split.
+Also, PokeRogue's own sprite shader has no Phaser 4-style name and still got Phaser 3's speed
+rewrites (log279): whether Phaser 4 is running now decides that too.

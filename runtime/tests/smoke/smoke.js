@@ -846,9 +846,10 @@ async function run() {
     // outTintEffect.a, unpremultiplied by alpha. Named like a Phaser 4 shader, js/webgl.js corrects
     // it (rounding, a guarded division); named otherwise, it compiles as written.
     const fs = (name) => "#define SHADER_NAME " + name + "\nprecision mediump float;\n" +
-      "uniform sampler2D uMainSampler[2]; varying vec2 outTexCoord; varying float outTexDatum; varying vec4 outTintEffect; varying vec4 outTint;\n" +
-      "vec4 getTexture (vec2 texCoord) { if (outTexDatum == 0.0) return texture2D(uMainSampler[0], texCoord);\n" +
-      "else if (outTexDatum == float(1)) return texture2D(uMainSampler[1], texCoord); else return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+      "#define TEXTURE_COUNT 2\nuniform sampler2D uMainSampler[TEXTURE_COUNT]; varying vec2 outTexCoord; varying float outTexDatum; varying vec4 outTintEffect; varying vec4 outTint;\n" +
+      "vec4 getTexture (vec2 texCoord) {\n#if TEXTURE_COUNT == 1\nreturn texture2D(uMainSampler[0], texCoord);\n#else\nif (outTexDatum == 0.0) return texture2D(uMainSampler[0], texCoord);\n" +
+      "    #define ELSE_TEX_CASE(INDEX) else if (outTexDatum == float(INDEX)) return texture2D(uMainSampler[INDEX], texCoord);\n" +
+      "    ELSE_TEX_CASE(1)\nelse return vec4(0.0, 0.0, 0.0, 0.0);\n#endif\n}\n" +
       "vec4 applyTint(vec4 texture) { float tintMode = outTintEffect.a; vec3 unpremultTexture = texture.rgb / texture.a;\n" +
       "float alpha = texture.a * outTint.a; vec3 color = vec3(unpremultTexture);\n" +
       "if (tintMode == 0.0) { color *= outTint.bgr; } else if (tintMode == 1.0) { color = outTint.bgr; } else if (tintMode == 2.0) { color += outTint.bgr; }\n" +
@@ -856,6 +857,11 @@ async function run() {
       "void main () { gl_FragColor = applyTint(getTexture(outTexCoord)); }";
     const r = __rt.fixPhaser4(fs("STANDARD__X__FRAGMENT"));
     eq(r.applied.length, 3, "corrections applied: " + r.applied.join(", "));
+    // vitaGL compiles a sampler array as one sampler: Phaser 4's, sized by a macro and read through
+    // one, must reach the GL as separate samplers (the desktop's pixels are right either way).
+    const arrays = {}, split = __rt.splitSamplerArrays(fs("STANDARD__X__FRAGMENT"), arrays);
+    eq(arrays.uMainSampler, 2, "array size");
+    if (/uMainSampler\s*\[/.test(split) || !/texture2D\(uMainSampler_pkr1, texCoord\)/.test(split)) return "sampler array left: " + split;
     const c = document.createElement("canvas");
     c.width = 960; c.height = 544;
     const gl = c.getContext("webgl");
