@@ -28,9 +28,13 @@
     // 4's drawing (the field background cut off, black boxes behind transparent images and text):
     // Phaser 4's shaders stay as they are until rewrites are worked out for them.
     const phaser4 = /#define SHADER_NAME \w*__(?:FRAGMENT|VERTEX)\b/.test(src);
-    if (phaser4 && rt.shaderFix && !shaderFixLogged.has("p4")) {
-      shaderFixLogged.add("p4");
-      console.log("[shaderfix] Phaser 4 shaders: left as they are (the rewrites are Phaser 3's)");
+    if (phaser4) {
+      const r = fixPhaser4(src);
+      if (r.applied.length) {
+        const line = "[shaderfix] Phaser 4 " + (/#define SHADER_NAME (\w+?)__/.exec(src) || [])[1] + ": " + r.applied.join(", ");
+        if (!shaderFixLogged.has(line)) shaderFixLogged.add(line), console.log(line);
+      }
+      src = r.src;
     }
     if (rt.shaderFix && !phaser4) {
       const r = rewriteShader(src);
@@ -56,6 +60,35 @@
   // without. config.txt shaderfix=0 (debug builds) or __rt.shaderFix = false keeps the originals.
   rt.shaderFix = N.shaderFix !== false;
   const shaderFixLogged = new Set();
+
+  // Phaser 4's sprite shaders on the Vita's GPU (1.1.8; log274 and the owner's screenshots: Pokemon
+  // icons smeared from the wrong atlas, sprites missing, black boxes behind text). They test values
+  // interpolated from vertex data for exact equality: the texture to read (outTexDatum ==
+  // float(INDEX)) and the tint mode (outTintEffect.a, a byte scaled to 0..255). The Vita doesn't keep
+  // such varyings exact (Phaser 3's tint effect test had the same problem), so a test missed: the
+  // wrong texture, transparent, or untinted. Phaser only sends whole numbers there, so they are
+  // rounded first. And a transparent texel (premultiplied, so its colour is 0 too) is "unpremultiplied"
+  // by dividing by its alpha, 0: the result, undefined in GLSL, blended as black on the Vita; any
+  // divisor gives the same 0 colour. These change no pixel the game means to draw. Always on: they are
+  // corrections, not the speed rewrites (shaderfix=0 leaves them).
+  function fixPhaser4(src) {
+    const applied = [];
+    if (/\boutTexDatum == /.test(src)) {
+      src = src.replace(/\boutTexDatum == /g, "floor(outTexDatum + 0.5) == ");
+      applied.push("texture pick rounded");
+    }
+    const tm = /float tintMode = outTintEffect\.a;/;
+    if (tm.test(src)) {
+      src = src.replace(tm, "float tintMode = floor(outTintEffect.a + 0.5);");
+      applied.push("tint mode rounded");
+    }
+    const un = /vec3 unpremultTexture = (\w+)\.rgb \/ \1\.a;/;
+    if (un.test(src)) {
+      src = src.replace(un, (m, t) => "vec3 unpremultTexture = " + t + ".rgb / max(" + t + ".a, 0.000001);");
+      applied.push("transparent texels kept transparent");
+    }
+    return { src, applied };
+  }
 
   // The index just past the block that starts at src[open] === "{".
   function blockEnd(src, open) {

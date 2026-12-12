@@ -1980,3 +1980,17 @@ quads instanced and uses vertex array objects; our WebGL offered no extensions (
   (BackgroundMusic.unstreamableKeys), costing one extra read of each track the first time.
 Desktop (Docker Hub refused images, 429: dockerd ran with --registry-mirror=https://mirror.gcr.io;
 the proxy's CA given through PKR_CA_FILE): the live game reaches the login screen, no errors.
+
+### Phaser 4 on the Vita: sprites from the wrong texture, black boxes (runtime 1.1.8, 2026-12-12)
+1.1.7 loaded the Phaser 4 game on the console (log274: ~35 fps in a battle, 28 ms of JS a frame,
+8 draw calls a frame; 89% of the JS in Phaser 4's render code) but drew it wrongly (the owner's
+screenshots: Pokemon icons smeared from other atlases, sprites missing, black boxes in place of
+text, flat backgrounds); the desktop drew it right. Phaser 4's sprite fragment shaders (captured on
+the desktop: STANDARD, STANDARD_SINGLE, PKR_FIELD_SPRITE_SINGLE) pick the texture with
+`outTexDatum == float(INDEX)` and the tint mode with `tintMode == N.0` (outTintEffect.a, a byte
+scaled to 0..255), both varyings, which the Vita's GPU doesn't keep exact (Phaser 3's tint effect
+test failed the same way), and unpremultiply with `rgb / a`, a division by 0 on transparent texels.
+js/webgl.js now rounds both values before the tests and divides by max(a, 1e-6) (a transparent
+premultiplied texel's colour is 0 either way): no pixel the game means changes; the desktop's login
+screen matches headless Chromium's at the same time of day. Always on (corrections, not speed
+rewrites). Not yet confirmed on the console.
