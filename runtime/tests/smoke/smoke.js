@@ -841,6 +841,71 @@ async function run() {
     if (left < 200 || right < 200 || middle > 50) return "pixels left/right/middle " + [left, right, middle];
   });
 
+  await check("webgl: Phaser 4's sprite shader gives the same pixels with the Vita corrections", () => {
+    // Phaser 4's STANDARD fragment shader, cut down: texture picked by outTexDatum, tint mode by
+    // outTintEffect.a, unpremultiplied by alpha. Named like a Phaser 4 shader, js/webgl.js corrects
+    // it (rounding, a guarded division); named otherwise, it compiles as written.
+    const fs = (name) => "#define SHADER_NAME " + name + "\nprecision mediump float;\n" +
+      "uniform sampler2D uMainSampler[2]; varying vec2 outTexCoord; varying float outTexDatum; varying vec4 outTintEffect; varying vec4 outTint;\n" +
+      "vec4 getTexture (vec2 texCoord) { if (outTexDatum == 0.0) return texture2D(uMainSampler[0], texCoord);\n" +
+      "else if (outTexDatum == float(1)) return texture2D(uMainSampler[1], texCoord); else return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+      "vec4 applyTint(vec4 texture) { float tintMode = outTintEffect.a; vec3 unpremultTexture = texture.rgb / texture.a;\n" +
+      "float alpha = texture.a * outTint.a; vec3 color = vec3(unpremultTexture);\n" +
+      "if (tintMode == 0.0) { color *= outTint.bgr; } else if (tintMode == 1.0) { color = outTint.bgr; } else if (tintMode == 2.0) { color += outTint.bgr; }\n" +
+      "return vec4(color * alpha, alpha); }\n" +
+      "void main () { gl_FragColor = applyTint(getTexture(outTexCoord)); }";
+    const r = __rt.fixPhaser4(fs("STANDARD__X__FRAGMENT"));
+    eq(r.applied.length, 3, "corrections applied: " + r.applied.join(", "));
+    const c = document.createElement("canvas");
+    c.width = 960; c.height = 544;
+    const gl = c.getContext("webgl");
+    const vitagl = /SGX543/.test(String(gl.getParameter(gl.RENDERER)));
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const vs = "attribute vec2 pos; attribute float datum; attribute float mode; varying vec2 outTexCoord; varying float outTexDatum;" +
+      " varying vec4 outTintEffect; varying vec4 outTint; void main() { gl_Position = vec4(pos, 0.0, 1.0); outTexCoord = pos * 0.5 + 0.5;" +
+      " outTexDatum = datum; outTintEffect = vec4(0.0, 0.0, 0.0, mode); outTint = vec4(0.2, 0.6, 1.0, 1.0); }";
+    const prog = (name) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs(name)));
+      gl.bindAttribLocation(p, 0, "pos"); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(name + ": " + gl.getProgramInfoLog(p));
+      return p;
+    };
+    // two 2x1 textures: an opaque texel and a transparent one
+    const tex = (rgba) => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(rgba)); return t;
+    };
+    const t0 = tex([200, 100, 50, 255, 0, 0, 0, 0]), t1 = tex([30, 220, 90, 255, 0, 0, 0, 0]);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const frame = (p) => {
+      gl.useProgram(p);
+      gl.uniform1i(gl.getUniformLocation(p, "uMainSampler[0]"), 0); gl.uniform1i(gl.getUniformLocation(p, "uMainSampler[1]"), 1);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+      gl.disable(gl.BLEND); gl.viewport(0, 0, 960, 544);
+      const out = [], px = new Uint8Array(4);
+      for (const datum of [0, 1]) for (const mode of [0, 1, 2]) {
+        gl.vertexAttrib1f(gl.getAttribLocation(p, "datum"), datum); gl.vertexAttrib1f(gl.getAttribLocation(p, "mode"), mode);
+        gl.clearColor(0.5, 0.5, 0.5, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        for (const x of [240, 720]) { gl.readPixels(x, 272, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); out.push(px.join(".")); }
+      }
+      return out.join(" ");
+    };
+    const fixed = frame(prog("STANDARD__X__FRAGMENT")), plain = frame(prog("PLAIN_FOR_THE_TEST"));
+    const e = gl.getError();
+    if (e) return "GL error 0x" + e.toString(16);
+    if (vitagl) { console.log("[test] note: vitaGL: pixels not compared"); return; }
+    if (fixed !== plain) return "corrected " + fixed + " | as written " + plain;
+  });
+
   // ------------------------------------------------------------ audio
   await check("audio: decodeAudioData decodes a WAV", async () => {
     const ctx = new AudioContext();

@@ -89,6 +89,7 @@
     }
     return { src, applied };
   }
+  rt.fixPhaser4 = fixPhaser4; // tests/smoke
 
   // The index just past the block that starts at src[open] === "{".
   function blockEnd(src, open) {
