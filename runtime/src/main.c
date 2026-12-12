@@ -694,6 +694,10 @@ static void draw_over_game(JSContext *ctx, double js_ms) {
     } else if (show_notice) {
         overlay_notice_draw(notice_text);
     }
+    // The game's GL state back from gl.c's copies: Phaser 4 has no call to set it all up again
+    // (afterExternalGL's rebind is Phaser 3's), and drew its next frames with the overlay's program,
+    // texture and blending (1.1.9: images gone after the "Log sent" notice).
+    gl_restore_state();
     host_call_rt(ctx, "afterExternalGL", 0, NULL);
 }
 

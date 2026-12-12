@@ -789,6 +789,37 @@ async function run() {
     if (!vitagl && (px[0] > 5 || Math.abs(px[1] - 128) > 3 || px[2] < 250)) return "pixel " + Array.from(px);
   });
 
+  await check("webgl: the viewport follows the bound framebuffer (Phaser 4 sets it only when its numbers change)", () => {
+    // WebGL's viewport is global: set once while a render target is bound, it still holds after
+    // binding the screen. gl.c maps it differently for each (the screen is scaled to fit), so it
+    // has to map it again when the framebuffer changes. A quad over the canvas's top-right quarter
+    // must land on the screen's top-right quarter.
+    const c = document.createElement("canvas");
+    c.width = 1920; c.height = 1080;
+    const gl = c.getContext("webgl", {});
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 64, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64 * 64 * 4));
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.viewport(0, 0, 1920, 1080);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }"));
+    gl.bindAttribLocation(p, 0, "pos"); gl.linkProgram(p); gl.useProgram(p);
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const px = new Uint8Array(4), at = (x, y) => (gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), px[1]);
+    const inside = at(720, 400), outside = at(240, 130); // the screen's pixels (960x544, bottom-up)
+    gl.deleteFramebuffer(fb); gl.deleteTexture(t);
+    if (inside < 200 || outside > 50) return "green inside/outside the quarter: " + inside + "/" + outside;
+  });
+
   await check("webgl: instanced drawing and vertex array objects (Phaser 4 requires them)", () => {
     const c = document.createElement("canvas");
     c.width = 960; c.height = 544;

@@ -2009,3 +2009,31 @@ expanded at each use; Phaser 4 sets the split samplers to units 0-3 through the 
 mapping (checked on the desktop's live game). tests/smoke checks Phaser 4's exact form is split.
 Also, PokeRogue's own sprite shader has no Phaser 4-style name and still got Phaser 3's speed
 rewrites (log279): whether Phaser 4 is running now decides that too.
+
+### Phaser 4 drawn at twice its size; images gone after a notice (runtime 1.1.10, 2026-12-12)
+1.1.9 drew the right images on the console, but everything at twice its size from the bottom-left
+corner (the owner's photo: a battle with only the field's left part and a huge message box; the
+title screen showed snow and no menu, which sits to the right), and some images vanished after the
+"Log sent" notice. The desktop drew it right.
+- Size: gl.c maps the game's viewport (canvas pixels) to the GL's: onto the screen it is scaled to
+  fit (1920x1080 -> 960x540), onto a half-size render target halved, onto other targets kept. It
+  did that when viewport() was called, for the framebuffer bound then. WebGL's viewport is global
+  state, and Phaser 4 calls viewport() only when its numbers change (WebGLGlobalWrapper
+  .updateViewport); Phaser 3 set it at every pass. Phaser 4 renders the battle camera's filters
+  through render targets, at 1920x1080 and 320x180: set while a full-size target (not halved) was
+  bound, the viewport stayed 1920x1080 GL pixels after the switch back to the screen (the same
+  numbers, so no new call), twice the screen. Which target came last differed on the desktop
+  (a half-size one: 960x540, right by luck). gl.c now keeps the game's viewport and scissor box and
+  maps them again whenever the bound framebuffer or its scale changes. tests/smoke: set once on a
+  render target, the viewport still lands right on the screen (failed before).
+- Images gone: after drawing over the game (the notices, the on-screen keyboard, the login fields'
+  text), main.c asked Phaser to set its GL state up again (rt.afterExternalGL: Phaser 3's
+  pipelines.rebind); Phaser 4 has no pipelines, and drew its next frames with the overlay's program,
+  texture on unit 0, array buffer and blending off. gl.c's gl_restore_state (used after the
+  mid-frame "Loading..." screens) now runs there too.
+- For the next console logs: the first 12 viewport mappings ("[gl] viewport ..."), checks of the GL's
+  viewport against the runtime's, and Phaser 4's view of the screen at 300 and 3000 frames after it
+  started ("[phaser] view ...": sizes, cameras, viewport, projection).
+- Desktop (the live game, with a local stand-in for the account server in the data folder's
+  debug.js so it gets past login): title screen with its menu, a battle and the save-slot screen
+  drawn right. Not yet confirmed on the console.

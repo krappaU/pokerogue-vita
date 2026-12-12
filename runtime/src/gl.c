@@ -46,6 +46,13 @@ static struct {
     GLboolean color_mask[4];
     GLuint fb;
     float fb_scale; // render-target scale of the bound framebuffer (1 or 0.5)
+    // The game's viewport and scissor box as WebGL has them (game canvas pixels). The GL's depend on
+    // the bound framebuffer (the screen's mapping, a half-size render target's scale) and are worked
+    // out again whenever it changes: WebGL's viewport is global state, and Phaser 4 sets it only when
+    // its numbers change, so going from a 1920x1080 render target to the screen (the same numbers)
+    // kept the render target's mapping (1.1.9 on the console: the battle drawn at twice its size).
+    GLint vvp[4], vsc[4];
+    bool vvp_set, vsc_set;
     // More shadow state, for drawing over the game in the middle of a frame (gl_restore_state).
     bool blend_on, depth_on, stencil_on, cull_on;
     GLenum blend_func[4], blend_eq[2];
@@ -325,9 +332,10 @@ FN(w_pixelStorei) {
     return JS_UNDEFINED;
 }
 
-FN(w_viewport) {
-    GLint x = gi(ctx, A(0)), y = gi(ctx, A(1));
-    GLsizei w = gi(ctx, A(2)), h = gi(ctx, A(3));
+// The GL's viewport and scissor box from the game's, for the bound framebuffer.
+static void apply_viewport(JSContext *ctx) {
+    GLint x = st.vvp[0], y = st.vvp[1];
+    GLsizei w = st.vvp[2], h = st.vvp[3];
     if (st.default_fb) {
         refresh_virtual_size(ctx);
         float s, ox, oy;
@@ -341,12 +349,20 @@ FN(w_viewport) {
         st.vp[0] = (GLint)(x * k), st.vp[1] = (GLint)(y * k), st.vp[2] = (GLsizei)(w * k), st.vp[3] = (GLsizei)(h * k);
     }
     glViewport(st.vp[0], st.vp[1], st.vp[2], st.vp[3]);
-    return JS_UNDEFINED;
+    // The first few, for the console's log (1.1.9: Phaser 4's battle drawn at twice its size there
+    // only; Phaser 4 sets the viewport once).
+    static int n_logged;
+    if (n_logged < 12) {
+        n_logged++;
+        host_log("[gl] viewport %d,%d %dx%d (%s, canvas %dx%d) -> %d,%d %dx%d", x, y, w, h,
+                 st.default_fb ? "screen" : st.fb_scale != 1 ? "half-size target" : "render target", st.virt_w, st.virt_h,
+                 st.vp[0], st.vp[1], st.vp[2], st.vp[3]);
+    }
 }
 
-FN(w_scissor) {
-    GLint x = gi(ctx, A(0)), y = gi(ctx, A(1));
-    GLsizei w = gi(ctx, A(2)), h = gi(ctx, A(3));
+static void apply_scissor(void) {
+    GLint x = st.vsc[0], y = st.vsc[1];
+    GLsizei w = st.vsc[2], h = st.vsc[3];
     if (st.default_fb) {
         float s, ox, oy;
         fb_map(&s, &ox, &oy);
@@ -355,6 +371,25 @@ FN(w_scissor) {
         float k = st.fb_scale;
         glScissor((GLint)floorf(x * k), (GLint)floorf(y * k), (GLsizei)ceilf(w * k), (GLsizei)ceilf(h * k));
     }
+}
+
+// After the bound framebuffer or its scale changed.
+static void fb_changed(JSContext *ctx) {
+    if (st.vvp_set) apply_viewport(ctx);
+    if (st.vsc_set) apply_scissor();
+}
+
+FN(w_viewport) {
+    st.vvp[0] = gi(ctx, A(0)), st.vvp[1] = gi(ctx, A(1)), st.vvp[2] = gi(ctx, A(2)), st.vvp[3] = gi(ctx, A(3));
+    st.vvp_set = true;
+    apply_viewport(ctx);
+    return JS_UNDEFINED;
+}
+
+FN(w_scissor) {
+    st.vsc[0] = gi(ctx, A(0)), st.vsc[1] = gi(ctx, A(1)), st.vsc[2] = gi(ctx, A(2)), st.vsc[3] = gi(ctx, A(3));
+    st.vsc_set = true;
+    apply_scissor();
     return JS_UNDEFINED;
 }
 
@@ -484,9 +519,12 @@ FN(w_bindTexture) {
 FN(w_bindFramebuffer) {
     GLuint id = oid(A(1));
     glBindFramebuffer(gi(ctx, A(0)), id);
+    float scale = id && id < 65536 && fb_scaled[id] ? RT_SCALE : 1;
+    bool changed = id != st.fb || scale != st.fb_scale;
     st.default_fb = id == 0;
     st.fb = id;
-    st.fb_scale = id && id < 65536 && fb_scaled[id] ? RT_SCALE : 1;
+    st.fb_scale = scale;
+    if (changed) fb_changed(ctx);
     track(ctx, &st.bound_framebuffer, A(1));
     return JS_UNDEFINED;
 }
@@ -559,7 +597,8 @@ FN(w_framebufferTexture2D) {
     GLuint tex = oid(A(3));
     if (st.fb && st.fb < 65536 && gi(ctx, A(1)) == GL_COLOR_ATTACHMENT0) {
         fb_scaled[st.fb] = tex < 65536 ? tex_scaled[tex] : 0;
-        st.fb_scale = fb_scaled[st.fb] ? RT_SCALE : 1;
+        float scale = fb_scaled[st.fb] ? RT_SCALE : 1;
+        if (scale != st.fb_scale) st.fb_scale = scale, fb_changed(ctx);
     }
     glFramebufferTexture2D(gi(ctx, A(0)), gi(ctx, A(1)), gi(ctx, A(2)), tex, gi(ctx, A(4)));
     return JS_UNDEFINED;
@@ -2269,6 +2308,16 @@ void gl_register(JSContext *ctx, JSValue native) {
 
 void gl_after_frame(void) {
     textures_evict();
+    // Now and then: the GL's viewport against ours (see apply_viewport).
+    static int n_checks;
+    if (n_checks < 8 && gl_frame % 1800 == 300) {
+        GLint vp[4] = {0};
+        glBindFramebuffer(GL_FRAMEBUFFER, st.fb);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        n_checks++;
+        host_log("[gl] viewport check (frame %u, %s): the GL has %d,%d %dx%d, the runtime set %d,%d %dx%d", gl_frame,
+                 st.default_fb ? "screen" : "render target", vp[0], vp[1], vp[2], vp[3], st.vp[0], st.vp[1], st.vp[2], st.vp[3]);
+    }
     // Clear the whole screen (including the letterbox bars) for the next frame, then put back the
     // GL state touched, from our own shadow copies, since Phaser caches its own view of the state.
     int w, h;

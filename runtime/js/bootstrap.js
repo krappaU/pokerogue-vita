@@ -161,9 +161,36 @@
       };
     }
     statSpriteCleanup(P);
+    viewReport();
     for (const f of rt.onPhaserLoaded) f(P);
     N.loadScript("lazy_ui.js");
     N.log("[phaser] " + P.VERSION + ": Phaser 3.90's patches and the native fast paths are off (not yet checked against Phaser 4)");
+  }
+  // Phaser 4's view of the screen, twice, for the console's log (1.1.9: the battle drawn at twice
+  // its size on the Vita, right on the desktop): sizes, cameras, its viewport and projection.
+  function viewReport() {
+    let frames = 0;
+    const hook = () => {
+      const r = rt.renderer, game = r && r.game;
+      if (!game || (++frames !== 300 && frames !== 3000)) return; // frames since the game's renderer started
+      try {
+        const c = r.gl && r.gl.canvas, st = r.glWrapper && r.glWrapper.state, out = [];
+        out.push("canvas " + (c && c.width + "x" + c.height) + ", renderer " + r.width + "x" + r.height +
+          ", scale " + (game.scale && game.scale.width + "x" + game.scale.height) + ", viewport " + (st && st.viewport && st.viewport.join(",")) +
+          ", framebuffer " + (st && st.bindings && st.bindings.framebuffer ? "a render target" : "the screen"));
+        for (const scene of game.scene.getScenes(true)) {
+          const cam = scene.cameras && scene.cameras.main;
+          if (cam) out.push(scene.sys.settings.key + ": camera " + [cam.x, cam.y, cam.width, cam.height].join(",") + " zoom " + cam.zoom +
+            " scroll " + cam.scrollX + "," + cam.scrollY + (cam.filters && (cam.filters.internal.list.length || cam.filters.external.list.length) ? " filters" : ""));
+        }
+        const w = (r.glProgramWrappers || []).find((p) => p.glUniforms && p.glUniforms.get && p.glUniforms.get("uProjectionMatrix"));
+        const m = w && w.glUniforms.get("uProjectionMatrix").value;
+        if (m) out.push("projection " + [m[0], m[5], m[12], m[13]].map((x) => +(+x).toFixed(6)).join(","));
+        N.log("[phaser] view at frame " + frames + ": " + out.join(" | "));
+      } catch (e) { N.log("[phaser] view: " + e); }
+      if (frames >= 3000) rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1);
+    };
+    rt.frameHooks.push(hook);
   }
   function statSpriteCleanup(P) {
     const TS = P.GameObjects && P.GameObjects.TileSprite;
