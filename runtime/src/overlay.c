@@ -167,6 +167,7 @@ static void draw_box(const textbox *tb, int x, int y, int sw, int sh) {
 
 static void begin_draw(int *w, int *h) {
     init_gl();
+    gl_vao_none(); // the game's vertex array (Phaser 4) must not take this drawing's attributes
     plat_drawable_size(w, h);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, *w, *h);
@@ -185,6 +186,7 @@ static void end_draw(void) {
     glDisableVertexAttribArray(a_pos);
     glDisableVertexAttribArray(a_uv);
     glDisable(GL_BLEND);
+    gl_vao_restore(); // Phaser 4 assumes its vertex array is still bound
 }
 
 static const uint8_t TEXT_FG[4] = {245, 235, 250, 255}, CLEAR[4] = {0, 0, 0, 0};

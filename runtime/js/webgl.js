@@ -23,7 +23,16 @@
     src = splitSamplerArrays(src, arrays);
     if (shader) shader.pkrSamplerArrays = arrays;
     if (g.__shaderHook) src = g.__shaderHook(src); // set by a debug script (see bootstrap.js)
-    if (rt.shaderFix) {
+    // Phaser 4 (the game since 2026-12) names its shaders NAME__PARTS__FRAGMENT/VERTEX. The rewrites
+    // below were derived from Phaser 3's shaders, and with gl.c's per-draw copies they broke Phaser
+    // 4's drawing (the field background cut off, black boxes behind transparent images and text):
+    // Phaser 4's shaders stay as they are until rewrites are worked out for them.
+    const phaser4 = /#define SHADER_NAME \w*__(?:FRAGMENT|VERTEX)\b/.test(src);
+    if (phaser4 && rt.shaderFix && !shaderFixLogged.has("p4")) {
+      shaderFixLogged.add("p4");
+      console.log("[shaderfix] Phaser 4 shaders: left as they are (the rewrites are Phaser 3's)");
+    }
+    if (rt.shaderFix && !phaser4) {
       const r = rewriteShader(src);
       if (r.applied.length) {
         const name = (/#define SHADER_NAME (\w+)/.exec(src) || [])[1] ||
@@ -323,8 +332,36 @@
 
   let mainCanvas = null;
   const lose = { loseContext() {}, restoreContext() {} };
-  // Extensions Phaser can use when present; none are needed for PokeRogue.
-  const extensions = { WEBGL_lose_context: lose };
+  // Extensions. Phaser 3 needed none; Phaser 4 (the game since 2026-12) requires instancing
+  // (ANGLE_instanced_arrays: it throws "Required for rendering" without it) and uses vertex array
+  // objects (OES_vertex_array_object); both map to GL ES 3 calls that vitaGL and the desktop's
+  // GL ES 3.2 have (src/gl.c). Phaser binds the methods to the extension object, so each context
+  // gets its own objects calling its context.
+  const extensions = { WEBGL_lose_context: () => lose,
+    ANGLE_instanced_arrays: (gl) => ({
+      VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 0x88fe,
+      drawArraysInstancedANGLE: (mode, first, count, prims) => gl.drawArraysInstanced(mode, first, count, prims),
+      drawElementsInstancedANGLE: (mode, count, type, offset, prims) => gl.drawElementsInstanced(mode, count, type, offset, prims),
+      vertexAttribDivisorANGLE: (index, divisor) => gl.vertexAttribDivisor(index, divisor),
+    }),
+    OES_vertex_array_object: (gl) => ({
+      VERTEX_ARRAY_BINDING_OES: 0x85b5,
+      createVertexArrayOES: () => gl.createVertexArray(),
+      deleteVertexArrayOES: (vao) => gl.deleteVertexArray(vao),
+      isVertexArrayOES: (vao) => gl.isVertexArray(vao),
+      bindVertexArrayOES: (vao) => gl.bindVertexArray(vao),
+    }),
+  };
+  // The GL ES 3 calls behind them (src/gl.c), taken off the prototype: a WebGL 1 context has no
+  // methods by these (WebGL 2) names, and code may test for them.
+  const native = {};
+  for (const k of ["createVertexArray", "deleteVertexArray", "isVertexArray", "bindVertexArray", "vertexAttribDivisor",
+    "drawArraysInstanced", "drawElementsInstanced"]) native[k] = proto[k], delete proto[k];
+  const callsOn = (gl) => {
+    const o = {};
+    for (const k of Object.keys(native)) o[k] = (...a) => native[k].apply(gl, a);
+    return o;
+  };
 
   Object.assign(proto, {
     getContextAttributes() {
@@ -332,7 +369,12 @@
         powerPreference: "default", premultipliedAlpha: true, preserveDrawingBuffer: false, stencil: true };
     },
     getSupportedExtensions() { return Object.keys(extensions); },
-    getExtension(name) { return extensions[name] || null; },
+    getExtension(name) {
+      const make = extensions[name];
+      if (!make) return null;
+      const made = this._pkrExt || (this._pkrExt = {});
+      return made[name] || (made[name] = make(callsOn(this)));
+    },
     isContextLost() { return false; },
     makeXRCompatible() { return Promise.resolve(); },
   });

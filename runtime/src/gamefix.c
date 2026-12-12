@@ -167,6 +167,14 @@ typedef struct {
 } fix;
 
 static const fix FIXES[] = {
+    // Phaser 4 (the game since 2026-12) is bundled into the game's common chunk and, unlike the
+    // Phaser 3 build, never put on window: the runtime's Phaser setup (js/bootstrap.js onPhaser:
+    // finding the renderer for sprite unloading, tween steps, timer cleanup...) never ran. Its
+    // namespace object, assigned to globalThis.Phaser here, triggers it as window.Phaser did.
+    {"Phaser reachable as window.Phaser",
+     "@1={Actions:@2,Animations:@3,BlendModes:@4,",
+     "@1=globalThis.Phaser={Actions:@2,Animations:@3,BlendModes:@4,",
+     NULL, "{Actions:", 0, "common"},
     {"sprite colours (not shiny)",
      "else for(let @1=0;@1<32;@1++)@2.splice(@2.length,0,...@3),@4.splice(@4.length,0,...@3);"
      "this.set4fv(`baseVariantColors`,@2.flat()).set4fv(`variantColors`,@4.flat())",

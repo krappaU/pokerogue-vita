@@ -57,6 +57,12 @@
   function onPhaser(P) {
     if (!P || !P.Renderer || !P.Renderer.WebGL || rt.phaserPatched) return;
     rt.phaserPatched = true;
+    // Phaser 4 (the game since 2026-12; exposed by src/gamefix.c's "Phaser reachable as
+    // window.Phaser"): the renderer is found through Game.boot, and only what doesn't depend on
+    // Phaser 3.90's internals runs (input hooks, lazy UI, the stat-sprite cleanup); the pipeline,
+    // tween and timer patches and the native fast paths were written and checked for 3.90.
+    rt.phaserMajor = parseInt(String(P.VERSION || "3"), 10) || 3;
+    if (rt.phaserMajor >= 4) return onPhaser4(P);
     const PM = P.Renderer.WebGL.PipelineManager.prototype;
     const boot = PM.boot;
     PM.boot = function () {
@@ -137,6 +143,29 @@
     // out of memory (log79: a stat change failed in getImageData and the battle stopped). Every few
     // seconds, such a sprite that has faded to alpha 0 with no tween left on it is destroyed, as the
     // game's own code would have done. PKR_STAT_SPRITE_CLEANUP=0 in localStorage turns this off.
+    statSpriteCleanup(P);
+    for (const f of rt.onPhaserLoaded) f(P);
+    N.loadScript("fastpath.js");
+    N.loadScript("lazy_ui.js");
+    const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
+    rt.fastpath.set(on);
+    N.log("[phaser] patched: pre-FX disabled, fast path " + (on ? "enabled" : "disabled"));
+  }
+  function onPhaser4(P) {
+    const GP = P.Game && P.Game.prototype, gboot = GP && GP.boot;
+    if (typeof gboot === "function") {
+      GP.boot = function () {
+        const r = gboot.apply(this, arguments);
+        if (this.renderer) rt.renderer = this.renderer, N.log("[phaser] " + P.VERSION + " renderer: " + (this.renderer.type === 2 ? "WebGL" : this.renderer.type));
+        return r;
+      };
+    }
+    statSpriteCleanup(P);
+    for (const f of rt.onPhaserLoaded) f(P);
+    N.loadScript("lazy_ui.js");
+    N.log("[phaser] " + P.VERSION + ": Phaser 3.90's patches and the native fast paths are off (not yet checked against Phaser 4)");
+  }
+  function statSpriteCleanup(P) {
     const TS = P.GameObjects && P.GameObjects.TileSprite;
     if (TS && g.localStorage.getItem("PKR_STAT_SPRITE_CLEANUP") !== "0") {
       let frames = 0, removed = 0;
@@ -154,12 +183,6 @@
         }
       });
     }
-    for (const f of rt.onPhaserLoaded) f(P);
-    N.loadScript("fastpath.js");
-    N.loadScript("lazy_ui.js");
-    const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
-    rt.fastpath.set(on);
-    N.log("[phaser] patched: pre-FX disabled, fast path " + (on ? "enabled" : "disabled"));
   }
   // Phaser caches GL state (bound program, textures, buffers, blending). Around native drawing over
   // its frame, flush and suspend it, then have it set everything up again.

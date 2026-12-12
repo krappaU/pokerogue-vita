@@ -789,6 +789,58 @@ async function run() {
     if (!vitagl && (px[0] > 5 || Math.abs(px[1] - 128) > 3 || px[2] < 250)) return "pixel " + Array.from(px);
   });
 
+  await check("webgl: instanced drawing and vertex array objects (Phaser 4 requires them)", () => {
+    const c = document.createElement("canvas");
+    c.width = 960; c.height = 544;
+    const gl = c.getContext("webgl");
+    const inst = gl.getExtension("ANGLE_instanced_arrays"), vaoExt = gl.getExtension("OES_vertex_array_object");
+    if (!inst || !vaoExt) return "extensions: " + gl.getSupportedExtensions().join(" ");
+    if (gl.getExtension("ANGLE_instanced_arrays") !== inst) return "a second getExtension gave another object";
+    if (typeof gl.drawArraysInstanced === "function") return "WebGL 2 names on a WebGL 1 context";
+    for (let e; (e = gl.getError());) { /* earlier checks' errors */ }
+    const ok = (step) => { const e = gl.getError(); if (e) throw new Error("GL error 0x" + e.toString(16) + " after " + step); };
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const p = gl.createProgram();
+    // a quad (pos) moved per instance (off): two instances, around x = -0.5 and x = 0.5, a gap between
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, "attribute vec2 pos; attribute vec2 off; void main() { gl_Position = vec4(pos * 0.25 + off, 0.0, 1.0); }"));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }"));
+    gl.bindAttribLocation(p, 0, "pos");
+    gl.bindAttribLocation(p, 1, "off");
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return "link: " + gl.getProgramInfoLog(p);
+    const vao = vaoExt.createVertexArrayOES();
+    if (!vao || !vaoExt.isVertexArrayOES(vao)) return "no vertex array";
+    vaoExt.bindVertexArrayOES(vao);
+    const quad = gl.createBuffer(), offs = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, offs);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, 0, 0.5, 0]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+    inst.vertexAttribDivisorANGLE(1, 1);
+    ok("vertex array setup");
+    vaoExt.bindVertexArrayOES(null); // the setup must be kept by the vertex array, not the context
+    gl.disableVertexAttribArray(1);
+    gl.viewport(0, 0, 960, 544);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(p);
+    vaoExt.bindVertexArrayOES(vao);
+    inst.drawArraysInstancedANGLE(gl.TRIANGLE_STRIP, 0, 4, 2);
+    ok("drawArraysInstanced");
+    vaoExt.bindVertexArrayOES(null);
+    const px = new Uint8Array(4), at = (x, y) => (gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), px[1]);
+    const vitagl = /SGX543/.test(String(gl.getParameter(gl.RENDERER)));
+    const left = at(240, 272), right = at(720, 272), middle = at(480, 272);
+    vaoExt.deleteVertexArrayOES(vao);
+    if (vaoExt.isVertexArrayOES(vao)) return "deleted vertex array still there";
+    if (vitagl) { console.log("[test] note: vitaGL: instanced pixels not checked"); return; }
+    if (left < 200 || right < 200 || middle > 50) return "pixels left/right/middle " + [left, right, middle];
+  });
+
   // ------------------------------------------------------------ audio
   await check("audio: decodeAudioData decodes a WAV", async () => {
     const ctx = new AudioContext();

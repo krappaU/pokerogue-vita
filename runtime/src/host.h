@@ -212,7 +212,9 @@ void gl_register(JSContext *ctx, JSValue native);        // gl.c
 void gl_buffer_sub_data(int target, int offset, const void *p, size_t len); // gl.c
 void gl_draw_stats(double *total_ms, double *max_frame_ms, int *restores, int *draws); // gl.c
 void gl_after_frame(void);
-void gl_restore_state(void); // after drawing over the game mid-frame
+void gl_restore_state(void);
+void gl_vao_none(void);    // the runtime's own drawing: the game's vertex array unbound
+void gl_vao_restore(void); // and bound again // after drawing over the game mid-frame
 int gl_precompile(double budget_ms); // shader variants built ahead of use; returns how many are left
 int gl_precompile_left(int *total);
 bool gl_toggle_variants(void); // shader variants off/on; returns true when now on

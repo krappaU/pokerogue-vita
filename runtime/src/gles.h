@@ -52,6 +52,8 @@ static inline void gl_pixel_store(GLenum p, GLint v) {
     if (p == GL_UNPACK_ROW_LENGTH) glPixelStorei(p, v);
 }
 #else
-#include <GLES2/gl2.h>
+// GLES 3 for instancing and vertex arrays (Mesa gives the desktop an ES 3.2 context): WebGL's
+// ANGLE_instanced_arrays and OES_vertex_array_object, which Phaser 4 requires.
+#include <GLES3/gl3.h>
 static inline void gl_pixel_store(GLenum p, GLint v) { glPixelStorei(p, v); }
 #endif

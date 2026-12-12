@@ -1948,3 +1948,35 @@ Lick" (a move background loaded twice, as in a browser), no failed allocation.
 - Battle JS per frame: median p50 24.3 ms (log263: 25.3); slowest wave 37 (34 ms, 26 draw calls).
 - Loading the system save: each of the four loads has a "[stuck] 0.6 s" report in loadSystem (after
   the parse this time: initParsedSystem, the version check), so a load is still over 0.6 s.
+
+### The game moves to Phaser 4: it stopped at start-up; running again (runtime 1.1.7, 2026-12-12)
+pokerogue.net's build of 2026-12-12 (index-D0atqfx1, common-BwYgLKic, battle-scene-AE252szT,
+loading-scene-C6wshXsX) runs on **Phaser 4.2.1**, bundled into the common chunk (no phaser chunk),
+loaded by the page through ./asset-manifest.json. On the console (log270/271) it stopped right after
+loading: "ANGLE_instanced_arrays extension not supported. Required for rendering." Phaser 4 draws
+quads instanced and uses vertex array objects; our WebGL offered no extensions (Phaser 3 needed none).
+- js/webgl.js offers ANGLE_instanced_arrays and OES_vertex_array_object, on gl.c's GL ES 3 calls
+  (vitaGL has glDrawArraysInstanced, glVertexAttribDivisor, glGenVertexArrays; the desktop's Mesa
+  context is ES 3.2, built against GLES3/gl3.h). The runtime's own drawing (overlay.c) unbinds the
+  game's vertex array and binds it back; gl_restore_state restores the default array's attributes.
+  The native calls are kept off the context (no WebGL 2 names on a WebGL 1 context). tests/smoke
+  draws two instances through a vertex array and checks the pixels (desktop).
+- Phaser 4 is never put on window, so the runtime's Phaser setup (bootstrap.js onPhaser) never ran:
+  no renderer for sprite unloading, no input hook for the login fields' text. A gamefix rule
+  ("Phaser reachable as window.Phaser") assigns the namespace object ({Actions:..,Animations:..})
+  to globalThis.Phaser. onPhaser has a Phaser 4 mode: the renderer through Game.boot, the input
+  hooks (DOMElement.renderWebGL is still there), lazy UI and the stat-sprite cleanup; the pipeline
+  pre-FX patch, the tween and timer patches (copies of 3.90 code) and all native fast paths are off.
+- The shader rewrites (js/webgl.js, gl.c's per-draw copies) were derived from Phaser 3's shaders; one
+  matched Phaser 4's field-sprite shader and broke drawing (the title background cut off, black boxes
+  behind transparent images and text). Phaser 4's shaders (SHADER_NAME ...__FRAGMENT/VERTEX) are left
+  as they are; with that the login screen matches headless Chromium's.
+- Eight gamefix rules no longer match (the game's own code runs): the six sprite/field pipeline rules
+  (the pipelines are render nodes now), "item bar icons kept", "starter sprite from the latest request
+  only". All others still match.
+- Not yet known: speed on the console without the fast paths, rewrites and pipeline rules (they were
+  much of the battle frame's savings), and the new audio manager: music is first tried as a stream
+  through a bundled media library on WebCodecs' AudioDecoder (absent here), then played the old way
+  (BackgroundMusic.unstreamableKeys), costing one extra read of each track the first time.
+Desktop (Docker Hub refused images, 429: dockerd ran with --registry-mirror=https://mirror.gcr.io;
+the proxy's CA given through PKR_CA_FILE): the live game reaches the login screen, no errors.

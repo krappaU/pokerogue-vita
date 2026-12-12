@@ -20,9 +20,10 @@ typedef struct {
     int kind; // GLO_*
 } globj;
 
-enum { GLO_BUFFER, GLO_TEXTURE, GLO_PROGRAM, GLO_SHADER, GLO_FRAMEBUFFER, GLO_RENDERBUFFER };
+enum { GLO_BUFFER, GLO_TEXTURE, GLO_PROGRAM, GLO_SHADER, GLO_FRAMEBUFFER, GLO_RENDERBUFFER, GLO_VERTEX_ARRAY };
 static const char *glo_names[] = {"WebGLBuffer", "WebGLTexture", "WebGLProgram",
-                                  "WebGLShader", "WebGLFramebuffer", "WebGLRenderbuffer"};
+                                  "WebGLShader", "WebGLFramebuffer", "WebGLRenderbuffer",
+                                  "WebGLVertexArrayObjectOES"};
 
 typedef struct {
     GLint loc;
@@ -50,6 +51,11 @@ static struct {
     GLenum blend_func[4], blend_eq[2];
     GLint unpack_align;
     struct { bool on, set; GLint size; GLenum type; GLboolean norm; GLsizei stride; intptr_t off; GLuint buf; } attrib[2];
+    // The game's bound vertex array object (Phaser 4; 0: the default one). Attribute state belongs
+    // to it, so st.attrib (above) follows the default vertex array only, and the runtime's own
+    // drawing (overlay.c) unbinds the game's while it draws (gl_vao_none / gl_vao_restore).
+    GLuint vao;
+    JSValue bound_vao;
 } st = {.default_fb = true, .virt_w = 300, .virt_h = 150, .color_mask = {1, 1, 1, 1}, .fb_scale = 1,
         .blend_func = {GL_ONE, GL_ZERO, GL_ONE, GL_ZERO}, .blend_eq = {GL_FUNC_ADD, GL_FUNC_ADD}, .unpack_align = 4};
 
@@ -360,6 +366,33 @@ FN(w_createFramebuffer) { GLuint id; glGenFramebuffers(1, &id); return new_obj(c
 FN(w_createRenderbuffer) { GLuint id; glGenRenderbuffers(1, &id); return new_obj(ctx, id, GLO_RENDERBUFFER); }
 FN(w_createProgram) { return new_obj(ctx, glCreateProgram(), GLO_PROGRAM); }
 FN(w_createShader) { return new_obj(ctx, glCreateShader(gi(ctx, A(0))), GLO_SHADER); }
+
+// Vertex array objects (WebGL's OES_vertex_array_object, js/webgl.js): Phaser 4 requires them.
+FN(w_createVertexArray) { GLuint id; glGenVertexArrays(1, &id); return new_obj(ctx, id, GLO_VERTEX_ARRAY); }
+FN(w_deleteVertexArray) {
+    GLuint id = oid(A(0));
+    if (id) {
+        if (id == st.vao) st.vao = 0, track(ctx, &st.bound_vao, JS_NULL);
+        glDeleteVertexArrays(1, &id);
+        obj_dead(A(0));
+    }
+    return JS_UNDEFINED;
+}
+FN(w_isVertexArray) { return JS_NewBool(ctx, oid(A(0)) != 0); }
+FN(w_bindVertexArray) {
+    st.vao = oid(A(0));
+    glBindVertexArray(st.vao);
+    track(ctx, &st.bound_vao, A(0));
+    return JS_UNDEFINED;
+}
+void gl_vao_none(void) {
+    if (st.vao) glBindVertexArray(0);
+}
+void gl_vao_restore(void) {
+    if (st.vao) glBindVertexArray(st.vao);
+}
+// Instancing (WebGL's ANGLE_instanced_arrays): Phaser 4 draws its quads this way.
+FN(w_vertexAttribDivisor) { glVertexAttribDivisor(gi(ctx, A(0)), gi(ctx, A(1))); return JS_UNDEFINED; }
 
 // Per-buffer state for w_bufferSubData (below). vitaGL's buffer names are pointers, so a small
 // open-addressing table rather than an array indexed by name.
@@ -1667,7 +1700,7 @@ FN(w_vertexAttribPointer) {
     GLsizei stride = gi(ctx, A(4));
     intptr_t off = gi(ctx, A(5));
     glVertexAttribPointer(i, size, type, norm, stride, (const void *)off);
-    if (i >= 0 && i < 2) {
+    if (i >= 0 && i < 2 && !st.vao) {
         st.attrib[i].set = true;
         st.attrib[i].size = size, st.attrib[i].type = type, st.attrib[i].norm = norm;
         st.attrib[i].stride = stride, st.attrib[i].off = off, st.attrib[i].buf = oid(st.bound_array_buffer);
@@ -1676,13 +1709,13 @@ FN(w_vertexAttribPointer) {
 }
 FN(w_enableVertexAttribArray) {
     int i = gi(ctx, A(0));
-    if (i >= 0 && i < 2) st.attrib[i].on = true;
+    if (i >= 0 && i < 2 && !st.vao) st.attrib[i].on = true;
     glEnableVertexAttribArray(i);
     return JS_UNDEFINED;
 }
 FN(w_disableVertexAttribArray) {
     int i = gi(ctx, A(0));
-    if (i >= 0 && i < 2) st.attrib[i].on = false;
+    if (i >= 0 && i < 2 && !st.vao) st.attrib[i].on = false;
     glDisableVertexAttribArray(i);
     return JS_UNDEFINED;
 }
@@ -1820,6 +1853,26 @@ FN(w_drawArrays) {
 #ifdef PKR_DEBUG
     if (prof_on) prof_draw(gi(ctx, A(1)), gi(ctx, A(2)), t0);
 #endif
+    return JS_UNDEFINED;
+}
+FN(w_drawArraysInstanced) {
+    textures_for_draw(ctx);
+    double t0 = host_now_ms();
+    GLuint root = var_begin();
+    glDrawArraysInstanced(gi(ctx, A(0)), gi(ctx, A(1)), gi(ctx, A(2)), gi(ctx, A(3)));
+    var_end(root);
+    draw_ms_frame += host_now_ms() - t0;
+    draws_total++;
+    return JS_UNDEFINED;
+}
+FN(w_drawElementsInstanced) {
+    textures_for_draw(ctx);
+    double t0 = host_now_ms();
+    GLuint root = var_begin();
+    glDrawElementsInstanced(gi(ctx, A(0)), gi(ctx, A(1)), gi(ctx, A(2)), (const void *)(intptr_t)gi(ctx, A(3)), gi(ctx, A(4)));
+    var_end(root);
+    draw_ms_frame += host_now_ms() - t0;
+    draws_total++;
     return JS_UNDEFINED;
 }
 FN(w_drawElements) {
@@ -2151,6 +2204,8 @@ static const JSCFunctionListEntry gl_funcs[] = {
     F(deleteBuffer, 1), F(deleteFramebuffer, 1), F(deleteProgram, 1), F(deleteRenderbuffer, 1),
     F(deleteShader, 1), F(deleteTexture, 1), F(depthFunc, 1), F(depthMask, 1), F(depthRange, 2),
     F(detachShader, 2), F(disable, 1), F(disableVertexAttribArray, 1), F(drawArrays, 3), F(drawElements, 4),
+    F(createVertexArray, 0), F(deleteVertexArray, 1), F(isVertexArray, 1), F(bindVertexArray, 1),
+    F(vertexAttribDivisor, 2), F(drawArraysInstanced, 4), F(drawElementsInstanced, 5),
     F(enable, 1), F(enableVertexAttribArray, 1), F(finish, 0), F(flush, 0), F(framebufferRenderbuffer, 4),
     F(framebufferTexture2D, 5), F(frontFace, 1), F(generateMipmap, 1), F(getActiveAttrib, 2),
     F(getActiveUniform, 2), F(getAttribLocation, 2), F(getBufferParameter, 2), F(getError, 0),
@@ -2256,6 +2311,7 @@ void gl_restore_state(void) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, oid(st.bound_texture[0]));
     glActiveTexture(GL_TEXTURE0 + st.active_unit);
+    glBindVertexArray(0); // st.attrib is the default vertex array's state
     for (int i = 0; i < 2; i++) {
         if (st.attrib[i].set) {
             glBindBuffer(GL_ARRAY_BUFFER, st.attrib[i].buf);
@@ -2265,4 +2321,5 @@ void gl_restore_state(void) {
         if (st.attrib[i].on) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i);
     }
     glBindBuffer(GL_ARRAY_BUFFER, oid(st.bound_array_buffer));
+    if (st.vao) glBindVertexArray(st.vao);
 }
