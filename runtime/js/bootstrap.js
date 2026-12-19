@@ -212,7 +212,7 @@
     const idOf = (e) => e.node + "|" + e.base + "|" + e.adds.map((a) => a.name).join(",") + "|" + e.features.join(",");
     const known = new Set(list.map(idOf));
     const queue = list.slice();
-    queue.push({ node: "BatchHandlerShape", enable: ["ShapeGradient"] }); // (skipped once remembered: built already)
+    // EXPERIMENT     queue.push({ node: "BatchHandlerShape", enable: ["ShapeGradient"] }); // (skipped once remembered: built already)
     let replaying = false, made = 0, madeMs = 0, saving = false;
     const save = () => {
       if (saving) return;
