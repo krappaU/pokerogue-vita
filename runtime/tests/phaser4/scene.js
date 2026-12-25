@@ -627,10 +627,12 @@ async function run() {
       t.setOrigin(o.ox || 0, o.oy || 0).setScale(o.scale || 1 / 3).setShadow(4, 5, "#663300");
       const m = scene.make.graphics({}, false).setScale(3).fillStyle(o.colour || 0xffffff, o.fill || 1).beginPath();
       m.fillRect(...(o.rect || [20, 34, 150, 60]));
+      const sized = () => { if (!t.width) t.setFixedSize(500, 150); }; // (no font in Vita3K: nothing to measure)
+      if (!o.empty) sized();
       t.enableFilters().filters.external.addMask(m, !!o.invert);
       const f = t.filters.external.list[0];
       f.autoUpdate = !!o.auto;
-      if (o.empty) t.setText(words);
+      if (o.empty) t.setText(words), sized();
       outer.add(inner), inner.add(t);
       if (o.also) o.also(t, m, f, inner);
       return { t, m, f, gone: () => { outer.destroy(), m.destroy(); } };
