@@ -600,10 +600,105 @@ async function run() {
     shown.forEach((o) => o.setVisible(true));
     void cam;
   }
+  // Masked texts (js/fastpath4.js 16, src/fastpath4.c mask_clip): the game's scrolling descriptions, texts in
+  // a container masked by a Graphics with one rectangle, cut to it instead of drawn through three render
+  // targets: the same screen as Phaser's own, whichever side is cut; anything else masked is left to Phaser.
+  {
+    const gl = game.renderer.gl, cam = scene.cameras.main, sx = cam.scrollX, sy = cam.scrollY, bad = [];
+    const vitagl = /SGX543/.test(String(gl.getParameter(gl.RENDERER)));
+    const shown = scene.children.list.filter((o) => o.visible), st = () => globalThis.__native.p4RenderStats();
+    shown.forEach((o) => o.setVisible(false));
+    cam.setScroll(0, 0);
+    scene.add.rectangle(480, 272, 960, 544, 0x335577).setName("mask-back");
+    const frame = () => { game.renderer.preRender(); game.scene.render(game.renderer); };
+    const shot = () => {
+      frame();
+      const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      game.renderer.postRender();
+      return px;
+    };
+    const quiet = () => { frame(); game.renderer.postRender(); };
+    const words = "Damages opposing Pokemon that are asleep at the end of every turn, one line after another, down past the window";
+    // draw: what Phaser's enableFilters().addMask gives, as the game's addMask sets it
+    const make = (o) => {
+      const outer = scene.add.container(o.cx || 0, o.cy || 0).setScale(3).setAlpha(o.alpha === undefined ? 1 : o.alpha), inner = scene.add.container(10, 20);
+      const t = scene.make.text({ x: o.x === undefined ? 7 : o.x, y: o.y === undefined ? 11 : o.y, text: o.empty ? "" : words, style: { fontSize: "33px", color: "#ffeecc", wordWrap: { width: 500 } } }, false);
+      t.setOrigin(o.ox || 0, o.oy || 0).setScale(o.scale || 1 / 3).setShadow(4, 5, "#663300");
+      const m = scene.make.graphics({}, false).setScale(3).fillStyle(o.colour || 0xffffff, o.fill || 1).beginPath();
+      m.fillRect(...(o.rect || [20, 34, 150, 60]));
+      t.enableFilters().filters.external.addMask(m, !!o.invert);
+      const f = t.filters.external.list[0];
+      f.autoUpdate = !!o.auto;
+      if (o.empty) t.setText(words);
+      outer.add(inner), inner.add(t);
+      if (o.also) o.also(t, m, f, inner);
+      return { t, m, f, gone: () => { outer.destroy(), m.destroy(); } };
+    };
+    const at = (o) => { // drawn both ways; the first frame makes the mask, the second is compared
+      fp.set(true);
+      const a = make(o), c0 = st().clipped;
+      quiet();
+      if (o.then) o.then(a.t, a.m, a.f);
+      const c1 = st().clipped, on = shot(), cut = st().clipped - c1;
+      const first = c1 - c0;
+      a.gone();
+      fp.set(false);
+      const b = make(o);
+      quiet();
+      if (o.then) o.then(b.t, b.m, b.f);
+      const own = shot();
+      const made = !!b.f._dynamicTexture, saved = !a.f._dynamicTexture;
+      b.gone();
+      fp.set(true);
+      let diff = 0, lit = 0;
+      for (let i = 0; i < on.length; i += 4) {
+        if (on[i] !== own[i] || on[i + 1] !== own[i + 1] || on[i + 2] !== own[i + 2]) diff++;
+        if (own[i] > 0x50) lit++;
+      }
+      return { diff, lit, cut, first, made, saved };
+    };
+    const lower = (dy) => (t) => { t.y -= dy; };
+    const cases = {
+      "whole": { rect: [10, 20, 300, 160] }, "bottom cut": {}, "top cut": { y: 2 }, "sides cut": { x: -20, rect: [20, 24, 60, 100] }, "colour": { colour: 0xff0000 },
+      "between pixels": { y: 9.37 }, "scrolled": { then: lower(8.4) }, "scrolled out": { then: lower(200), dark: true }, "faded": { alpha: 0.6 }, "origin": { oy: 1, y: 60, ox: 0.5, x: 90 },
+      "height not whole": { also: (t) => { t.height += 1e-7; } }, "made empty": { empty: true }, "moved container": { cx: 20, cy: -7 },
+      "mask changed since": { then: (t, m) => { m.clear().fillStyle(0xffffff).fillRect(0, 0, 10, 10); } },
+      "mask taken off": { then: (t) => { t.filters.external.clear(); }, plain: true },
+      // Phaser's own way:
+      "turned": { own: true, also: (t) => t.setAngle(5) }, "turned container": { own: true, also: (t, m, f, c) => c.setAngle(4) }, "mirrored": { own: true, also: (t) => t.setFlipX(true) },
+      "inverted": { own: true, invert: true }, "updated each frame": { own: true, auto: true }, "translucent mask": { own: true, fill: 0.5 },
+      "two rectangles": { own: true, also: (t, m) => m.fillRect(100, 60, 80, 50) }, "a circle": { own: true, also: (t, m) => m.clear().fillStyle(0xffffff).fillCircle(80, 60, 30) },
+      "turned mask": { own: true, also: (t, m) => m.setAngle(3) }, "two filters": { own: true, also: (t) => t.filters.internal.addColorMatrix().colorMatrix.sepia() },
+      "gradient": { own: true, also: (t) => t.setAlpha(1, 0.2, 1, 0.2) },
+      "own after all": { own: true, then: (t) => t.setAngle(5) },
+    };
+    for (const k in cases) {
+      await nextFrames(game, 1); // (all in one frame would take seconds: the runtime's loading screen comes up)
+      const o = cases[k], r = at(o), used = o.plain ? r.first === 1 && r.cut === 0 : o.dark ? r.cut === 0 && r.saved : r.cut === 1 && r.saved;
+      if (o.own ? r.cut !== 0 : !used) bad.push(k + ": cut " + r.cut + " times");
+      if (!r.made && !o.plain) bad.push(k + ": Phaser's own not tried");
+      if (!vitagl && (r.diff || (!o.dark && r.lit < 200))) bad.push(k + ": " + r.diff + " pixels differ, " + r.lit + " lit");
+    }
+    // Its container is kept, and drawn anew when the text scrolls (each kept drawing compared with a new one).
+    fp.keep(2);
+    const a = make({}), s0 = st();
+    for (let i = 0; i < 12; i++) quiet();
+    const s1 = st();
+    a.t.y -= 1;
+    quiet();
+    const s2 = st();
+    if (s1.keepHits - s0.keepHits < 4 || s2.keepChanged === s1.keepChanged || s2.keepWrong !== s0.keepWrong) bad.push("kept " + (s1.keepHits - s0.keepHits) + " times, wrong " + (s2.keepWrong - s0.keepWrong));
+    a.gone();
+    fp.keep(1);
+    scene.children.getByName("mask-back").destroy();
+    cam.setScroll(sx, sy);
+    shown.forEach((o) => o.setVisible(true));
+    report("phaser4: masked texts cut to the mask draw the same pixels", groups.includes("masks") && !bad.length, bad.join("; ") || Object.keys(cases).length + " cases" + (vitagl ? " (pixels not read back on vitaGL)" : ""));
+  }
   // Covered objects (js/fastpath4.js 10): an opaque image covering the camera hides the top-level
-  // children before its own: the screen is the same as with them drawn, the interactive ones still
-  // go in the camera's render list in drawing order (the input plugin sorts by it), and nothing is
-  // skipped under a translucent cover.
+  // children before its own: the screen is the same as with them drawn, the input plugin sorts the
+  // objects under a pointer as when all are drawn (the ones left out are listed when it does), and nothing is skipped under a translucent cover.
   {
     const cam = scene.cameras.main, gl = game.renderer.gl, sx = cam.scrollX, sy = cam.scrollY;
     await addBase64(scene, "cover-test", OPAQUE_PNG);
@@ -612,10 +707,28 @@ async function run() {
     below.add(belowImg);
     belowImg.setInteractive();
     const mid = scene.add.image(90, 60, "atlas", "f1").setInteractive();
-    const ui = scene.add.container(0, 0);
+    const ui = scene.add.container(0, 0), page = scene.add.container(0, 0);
     const cover = scene.make.image({ x: 0, y: 0, key: "cover-test" }, false).setOrigin(0).setDisplaySize(cam.worldView.width, cam.worldView.height);
     const onTop = scene.make.image({ x: 200, y: 150, key: "atlas", frame: "f2" }, false).setScale(3);
-    ui.add([cover, onTop]);
+    page.add([cover, onTop]);
+    // In its containers too: an image, a container with one, one not shown, the page, one over it.
+    const bar = scene.add.container(20, 10), icons = [3, 4].map((i) => scene.make.image({ x: 30, y: 45, key: "atlas", frame: "f" + i }, false).setInteractive());
+    const lone = scene.make.image({ x: 55, y: 52, key: "atlas", frame: "f5" }, false).setInteractive();
+    const over = scene.make.image({ x: 60, y: 58, key: "atlas", frame: "f6" }, false).setInteractive(), first = scene.make.image({ x: 48, y: 48, key: "atlas", frame: "f7" }, false).setInteractive();
+    const inner = scene.add.container(0, 0);
+    bar.add(icons);
+    inner.add([first, page, over]);
+    ui.add([lone, bar, scene.make.image({ x: 9, y: 9, key: "atlas", frame: "f1" }, false).setVisible(false), inner]);
+    // More of them: nested, one not shown, one in a container not shown, a container itself.
+    const deep = scene.add.container(0, 0), deepImgs = [0, 1, 2].map((i) => scene.make.image({ x: 50 + i, y: 50, key: "atlas", frame: "f" + i }, false).setInteractive());
+    const gone = scene.add.container(0, 0).setVisible(false), goneImg = scene.make.image({ x: 50, y: 50, key: "atlas", frame: "f3" }, false).setInteractive();
+    deepImgs[1].setVisible(false);
+    deep.add(deepImgs), gone.add(goneImg), below.addAt(deep, 0);
+    below.setInteractive(new Phaser.Geom.Rectangle(0, 0, 100, 100), Phaser.Geom.Rectangle.Contains);
+    scene.children.moveBelow(gone, mid);
+    cover.setInteractive(), onTop.setInteractive();
+    const all = [onTop, icons[1], goneImg, over, belowImg, cover, lone, deepImgs[2], mid, first, deepImgs[1], below, icons[0], deepImgs[0]];
+    const sorted = () => scene.input.sortGameObjects(all.slice(), { camera: cam }).map((o) => all.indexOf(o)).join();
     const frame = () => new Promise((res) => game.events.once("postrender", () => {
       const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
       gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -625,21 +738,48 @@ async function run() {
     }));
     fp.set(false);
     await nextFrames(game, 2);
-    const own = await frame();
+    const own = await frame(), order = sorted();
     fp.set(true);
     const s0 = rt.coverStats ? rt.coverStats().skipped : 0;
+    const in0 = rt.coverStats ? rt.coverStats().inside : 0;
     await nextFrames(game, 35); // (looked for every 30 frames)
-    const s1 = rt.coverStats ? rt.coverStats().skipped : 0;
+    const s1 = rt.coverStats ? rt.coverStats().skipped : 0, in1 = rt.coverStats ? rt.coverStats().inside : 0;
     const fast = await frame();
-    const rl = cam.renderList, at = (o) => rl.indexOf(o);
-    const listed = at(belowImg) >= 0 && at(belowImg) < at(mid) && at(mid) < at(cover) && at(cover) < at(onTop);
+    const rl = cam.renderList, at = (o) => rl.indexOf(o), before = at(belowImg), drawn0 = [lone, bar, icons[0], first].map(at), order1 = sorted(), order2 = sorted();
+    const undrawn = before < 0 && drawn0.every((i) => i < 0);
+    const listed = undrawn && order1 === order && order2 === order && rl === cam.renderList && at(belowImg) >= 0 && at(belowImg) < at(mid) && at(mid) < at(ui) &&
+      at(ui) < at(lone) && at(lone) < at(bar) && at(bar) < at(icons[0]) && at(icons[1]) < at(inner) && at(inner) < at(first) && at(first) < at(page) &&
+      at(page) < at(cover) && at(cover) < at(onTop) && at(onTop) < at(over);
+    // Kept drawings of the containers know what was left out: each compared with a new one, the cover
+    // moved among its siblings, an image shown under it and over it.
+    fp.keep(2);
+    const w0 = globalThis.__native.p4RenderStats(), looks = [];
+    const both = async (what) => {
+      await nextFrames(game, 34);
+      const f = await frame();
+      fp.set(false);
+      await nextFrames(game, 2);
+      const o = await frame();
+      fp.set(true), fp.keep(2);
+      if (f !== o) looks.push(what);
+    };
+    await both("as is");
+    inner.moveTo(first, 2), await both("one put over it");
+    inner.moveTo(first, 0), await both("and back");
+    page.setAlpha(0.5), await both("see-through page");
+    page.setAlpha(1), await both("opaque again");
+    ui.bringToTop(bar), await both("the bar over it");
+    ui.moveTo(bar, 1);
+    const w1 = globalThis.__native.p4RenderStats();
+    if (w1.keepWrong !== w0.keepWrong || w1.keepHits - w0.keepHits < 20) looks.push("kept " + (w1.keepHits - w0.keepHits) + " times, wrong " + (w1.keepWrong - w0.keepWrong));
+    fp.keep(1);
     cover.setAlpha(0.99);
     await nextFrames(game, 3);
     const s2 = rt.coverStats ? rt.coverStats().skipped : 0;
     await nextFrames(game, 3);
     const s3 = rt.coverStats ? rt.coverStats().skipped : 0;
-    const detail = !rt.coverStats ? "not installed" : !groups.includes("covers") ? "group off" : !(s1 > s0) ? "nothing skipped under the cover"
-      : own !== fast ? "screen differs: " + own + " vs " + fast : !listed ? "skipped objects missing from the render list"
+    const detail = !rt.coverStats ? "not installed" : !groups.includes("covers") ? "group off" : !(s1 > s0) || in1 - in0 < 4 * 2 ? "nothing skipped under the cover" : looks.length ? "drawn otherwise: " + looks.join(", ")
+      : own !== fast ? "screen differs: " + own + " vs " + fast : !listed ? `objects under the pointer sorted otherwise: ${order} / ${order1} / ${order2}, ${before}`
       : s3 !== s2 ? "skipped under a translucent cover" : "";
     if (detail) {
       const f = cover.frame, t = f.source && f.source.glTexture, b = cover.getBounds();
@@ -649,9 +789,9 @@ async function run() {
         cut: [f.cutX, f.cutY, f.cutWidth, f.cutHeight], kind: cover._pkrCovOk, bounds: [b.x, b.y, b.width, b.height], view: [cam.worldView.x, cam.worldView.y, cam.worldView.width, cam.worldView.height],
         crn: Object.keys(cover.customRenderNodes || {}), tm: cover.tintMode, blend: cover.blendMode, found: !!rt.coverFind(scene.children.list, cam), n: scene.children.list.length }));
     }
-    below.destroy(), mid.destroy(), ui.destroy();
+    below.destroy(), mid.destroy(), ui.destroy(), gone.destroy();
     cam.setScroll(sx, sy);
-    report("phaser4: an opaque screen-covering image hides what is under it", !detail, detail || "skipped " + (s1 - s0) + " in 35 frames, screen " + own);
+    report("phaser4: an opaque screen-covering image hides what is under it", !detail, detail || "skipped " + (s1 - s0) + " and in containers " + (in1 - in0) + " in 35 frames, screen " + own);
   }
   // js/fastpath4.js 6b: rex's BBCodeText (the game's rich text, phaser4-rex-plugins), built the way
   // PokeRogue builds its option lists (constructor, setShadow, setLineSpacing, two setTexts, then its

@@ -301,7 +301,9 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(BatchHandler) X(_text) X(getTextBounds) X(characters) X(glyph) X(code) X(i) X(w) X(h) X(dropShadowX) \
     X(dropShadowY) X(dropShadowColor) X(dropShadowAlpha) X(charColors) X(tintEffect) X(tintTL) X(tintTR) \
     X(tintBL) X(tintBR) X(_pkrTextDirty) X(_pkrTrim) X(_dirty) X(_bounds) X(_pkrMeasureDirty) X(_pkr_width) X(_pkr_height) \
-    X(_pkr__displayOriginX) X(_pkr__displayOriginY)
+    X(_pkr__displayOriginX) X(_pkr__displayOriginY) X(filterCamera) X(filtersForceComposite) X(renderFilters) \
+    X(needsUpdate) X(autoUpdate) X(invert) X(_pkrClip) X(_pkrClipCam) X(filtersFocusContext) \
+    X(originX) X(originY)
 
 enum {
 #define X(n) A_##n,
@@ -336,6 +338,7 @@ static JSValue nine_fn;      // the native NineSliceWebGLRenderer
 static JSValue bt_fn;        // the native BitmapTextWebGLRenderer
 static JSValue batch_fn;     // the native BatchHandlerQuad.batch
 static JSValue nine_ro;      // its render options ({ multiTexturing: true }, as Phaser's)
+static JSValue filters_fn, clip_fn; // Phaser's renderWebGLFilters and js/fastpath4.js takeClip, or undefined
 static JSValue trim_fn;      // js/fastpath4.js trimInfo(batchHandler, frame), or undefined: no trimming
 static int render_mask = 15, skip_check = -1;
 static bool r_ready, r_on;
@@ -343,6 +346,7 @@ static bool r_ready, r_on;
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
 static double st_trim; // quads drawn trimmed
+static double st_clip; // masked texts drawn cut to the mask's rectangle
 static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars, st_child_set, st_child_set_fast, st_batch;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
@@ -896,6 +900,26 @@ static int tnum(JSContext *ctx, JSValueConst go, int a, int store, double *out) 
     return gnum(ctx, go, due ? a : store, out);
 }
 
+// The rectangle the object being drawn is cut to (x0 y0 x1 y1 in the camera's view), then how far it is
+// moved (see mask_shift), or NULL.
+static const double *go_clip;
+// An upright quad cut to it, with the part of the texture that it then shows. False: nothing is left.
+static bool clip_quad(sub_out *s) {
+    const double *c = go_clip;
+    double x0 = s->quad[0], y0 = s->quad[1], x1 = s->quad[4], y1 = s->quad[5];
+    double nx0 = x0 > c[0] ? x0 : c[0], ny0 = y0 > c[1] ? y0 : c[1], nx1 = x1 < c[2] ? x1 : c[2], ny1 = y1 < c[3] ? y1 : c[3];
+    if (!(nx0 < nx1) || !(ny0 < ny1)) return false;
+    double du = (s->u1 - s->u0) / (x1 - x0), dv = (s->v1 - s->v0) / (y1 - y0), u0 = s->u0, v0 = s->v0;
+    if (nx0 != x0) s->u0 = u0 + (nx0 - x0) * du;
+    if (nx1 != x1) s->u1 = u0 + (nx1 - x0) * du;
+    if (ny0 != y0) s->v0 = v0 + (ny0 - y0) * dv;
+    if (ny1 != y1) s->v1 = v0 + (ny1 - y0) * dv;
+    s->quad[0] = s->quad[2] = (float)nx0, s->quad[4] = s->quad[6] = (float)nx1;
+    s->quad[1] = s->quad[7] = (float)ny0, s->quad[3] = s->quad[5] = (float)ny1;
+    st_clip++;
+    return true;
+}
+
 // Whether submit() can draw it: Phaser's texturer and transformer, the default run hooks, not
 // cropped, its matrices Float32Arrays. 0/1, -1.
 static int submit_ok(JSContext *ctx, JSValueConst sub, JSValueConst go, JSValueConst texturer, JSValueConst transformer) {
@@ -996,6 +1020,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
     double gx, gy, rot, scx, scy;
     if (gnum(ctx, go, A_x, &gx) || gnum(ctx, go, A_y, &gy) || gnum(ctx, go, A_rotation, &rot) ||
         gnum(ctx, go, A_scaleX, &scx) || gnum(ctx, go, A_scaleY, &scy)) goto out;
+    if (go_clip) gx += go_clip[4], gy += go_clip[5];
     {   // applyITRS
         double sn = m_sin(rot), cs = m_cos(rot), isx = scx * flipx, isy = scy * flipy;
         sm[4] = (float)gx;
@@ -1028,7 +1053,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
         qd[7] = (float)(xw * b + y * d + f2);
     }
     bool only_translate = cm[0] == 1 && cm[1] == 0 && cm[2] == 0 && cm[3] == 1;
-    int wr = will_round(ctx, go, camera, only_translate);
+    int wr = go_clip ? 0 : will_round(ctx, go, camera, only_translate); // (see mask_clip)
     if (wr < 0) goto out;
     if (wr) for (int k = 0; k < 8; k++) qd[k] = (float)js_round(qd[k]);
     memcpy(s.quad, qd, sizeof s.quad);
@@ -1076,6 +1101,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
     f = JS_PkrGet(ctx, TA, bh, A_batch);
     if (JS_IsException(f)) goto out;
     if (try_trim(ctx, bh, dctx, go, frame, cw, ch, &s)) goto out;
+    if (go_clip && !clip_quad(&s)) { rc = 0; goto out; }
     bool native_batch = same_fn(f, FN[F_batch]) || same_fn(f, batch_fn);
     if (native_batch) {
         JSValue ur = JS_PkrGet(ctx, TA, bh, A_updateRenderOptions), bt = JS_PkrGet(ctx, TA, bh, A_batchTextures);
@@ -1657,6 +1683,110 @@ static int child_nine(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     return mine ? nine_slice(ctx, child, dctx, tm, m) : 0;
 }
 
+// The game's scrolling descriptions (summary page, move info, challenges, mystery encounters) are texts
+// with a mask, a white rectangle. Phaser draws such a text into a texture of its own, that into one the
+// size of the screen, and that times the mask's (another) onto the screen: three passes a frame. For an
+// upright text the same pixels come from its quad cut to the rectangle. child's first render step is
+// Phaser's renderWebGLFilters: 1: its only filter is such a mask, the rectangle in out; 2: it has no
+// filter now; 0: anything else, for Phaser to draw; -1. The mask's shape is read when Phaser would draw it
+// into its texture (needsUpdate; 2 says that was done instead), so a later change shows no sooner.
+static int mask_clip(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst camera, JSValueConst tm, double out[6]) {
+    int r = -1;
+    JSValue fc = JS_PkrGet(ctx, TA, child, A_filterCamera), fl = JS_UNDEFINED, in = JS_UNDEFINED, ex = JS_UNDEFINED;
+    JSValue f = JS_UNDEFINED, v = JS_UNDEFINED, cam = JS_UNDEFINED, view = JS_UNDEFINED;
+    if (JS_IsException(fc)) return -1;
+    if (!JS_IsObject(fc)) { JS_FreeValue(ctx, fc); return 0; }
+    fl = JS_PkrGet(ctx, TA, fc, A_filters);
+    if (JS_IsException(fl)) goto out;
+    in = JS_PkrGet(ctx, TA, fl, A_internal), ex = JS_PkrGet(ctx, TA, fl, A_external);
+    if (JS_IsException(in) || JS_IsException(ex)) goto out;
+    JS_FreeValue(ctx, fl), fl = in, in = JS_PkrGet(ctx, TA, fl, A_list);
+    JS_FreeValue(ctx, fl), fl = ex, ex = JS_PkrGet(ctx, TA, fl, A_list);
+    double n_in, n_ex, need, x;
+    bool on, force, b;
+    if (JS_IsException(in) || JS_IsException(ex) || gnum(ctx, in, A_length, &n_in) || gnum(ctx, ex, A_length, &n_ex) ||
+        gbool(ctx, child, A_renderFilters, &on) || gbool(ctx, child, A_filtersForceComposite, &force)) goto out;
+    r = 0;
+    if (n_in != 0 || n_ex > 1 || force || !on) goto out;
+    if (n_ex == 0) { r = 2; goto out; }
+    r = -1;
+    f = JS_PkrGetIndex(ctx, ex, 0);
+    if (JS_IsException(f) || gbool(ctx, f, A_autoUpdate, &b)) goto out;
+    if (b) { r = 0; goto out; }
+    if (gbool(ctx, f, A_active, &on) || gbool(ctx, f, A_invert, &b) || gnum(ctx, f, A_needsUpdate, &need)) goto out;
+    if (!on || b || !(need > 0)) { r = 0; goto out; }
+    if (need != 2) {
+        JSValueConst args[3] = {f, camera, child};
+        v = js_call(ctx, clip_fn, JS_UNDEFINED, 3, args);
+        if (JS_IsException(v)) goto out;
+        if (!JS_ToBool(ctx, v)) { r = 0; goto out; }
+        JS_FreeValue(ctx, v);
+    }
+    v = JS_PkrGet(ctx, TA, f, A__pkrClip), cam = JS_PkrGet(ctx, TA, f, A__pkrClipCam);
+    if (JS_IsException(v) || JS_IsException(cam)) goto out;
+    if (!JS_IsObject(v) || !same_obj(cam, camera)) { r = 0; goto out; }
+    for (int k = 0; k < 4; k++) {
+        JSValue e = JS_PkrGetIndex(ctx, v, k);
+        if (JS_IsException(e) || JS_ToFloat64(ctx, &out[k], e)) goto out;
+    }
+    // Upright, not mirrored, one tint, and scaled in its container (else Phaser would round its corners).
+    static const int flat[8] = {A_tintTopLeft, A_tintTopRight, A_tintBottomLeft, A_tintBottomRight,
+                                A__alphaTL, A__alphaTR, A__alphaBL, A__alphaBR};
+    static const int flat2[4] = {A_tint2TopLeft, A_tint2TopRight, A_tint2BottomLeft, A_tint2BottomRight};
+    double sx, sy;
+    double first;
+    bool uc, fx, fy, lit;
+    if (gnum(ctx, child, A_rotation, &x) || gnum(ctx, child, A_scaleX, &sx) || gnum(ctx, child, A_scaleY, &sy) ||
+        gbool(ctx, child, A_flipX, &fx) || gbool(ctx, child, A_flipY, &fy) || gbool(ctx, child, A_lighting, &lit) ||
+        gbool(ctx, dctx, A_useCanvas, &uc) || gnum(ctx, dctx, A_blendMode, &first)) goto out;
+    bool ok = first == 0 && x == 0 && sx > 0 && sy > 0 && sy != 1 && !fx && !fy && !lit;
+    for (int k = 0; k < 8 && ok; k++) {
+        if (gnum(ctx, child, flat[k], &x)) goto out;
+        if (k % 4 == 0) first = x;
+        ok = x == first;
+    }
+    if (ok) {
+        JSValue t0 = JS_PkrGet(ctx, TA, child, flat2[0]);
+        for (int k = 1; k < 4 && ok; k++) {
+            JSValue t = JS_PkrGet(ctx, TA, child, flat2[k]);
+            ok = JS_IsStrictEqual(ctx, t0, t);
+            JS_FreeValue(ctx, t);
+        }
+        JS_FreeValue(ctx, t0);
+    }
+    if (ok) {
+        view = view_matrix(ctx, camera, !uc);
+        if (JS_IsException(view)) goto out;
+        const float *vm = mat_of(ctx, view), *pm = JS_ToBool(ctx, tm) ? mat_of(ctx, tm) : NULL;
+        ok = vm && vm[0] > 0 && vm[3] > 0 && vm[1] == 0 && vm[2] == 0 &&
+             (!JS_ToBool(ctx, tm) || (pm && pm[0] > 0 && pm[3] > 0 && pm[1] == 0 && pm[2] == 0));
+    }
+    r = ok;
+out:
+    JS_FreeValue(ctx, fc), JS_FreeValue(ctx, fl), JS_FreeValue(ctx, in), JS_FreeValue(ctx, ex);
+    JS_FreeValue(ctx, f), JS_FreeValue(ctx, v), JS_FreeValue(ctx, cam), JS_FreeValue(ctx, view);
+    return r;
+}
+
+// Phaser's own texture for a filtered object (Filters.focusFilters) has its size rounded up, with the object
+// at its middle before the camera's zoom (1 / the object's scale), and shows its texels at whole pixels: a
+// text 268.000000002 high at 1/6 is drawn 3 texels (half a pixel of the game's) lower than without a filter.
+// The same here. 1: done; 0: for Phaser to draw; -1.
+static int mask_shift(JSContext *ctx, JSValueConst child, double w, double h, double shift[2]) {
+    bool whole;
+    if (gbool(ctx, child, A_filtersFocusContext, &whole)) return -1;
+    shift[0] = shift[1] = 0;
+    if (whole) return 1; // (its texture is the camera's size)
+    if (w == 0 || h == 0) return 0;
+    static const int origin[2] = {A_originX, A_originY}, scale[2] = {A_scaleX, A_scaleY};
+    for (int k = 0; k < 2; k++) {
+        double o, s, size = k ? h : w, more = ceil(size) - size;
+        if (gnum(ctx, child, origin[k], &o) || gnum(ctx, child, scale[k], &s)) return -1;
+        if (more != 0) shift[k] = (ceil(more * o + more * (0.5 - o) / s - 0.5) - more * o) * s;
+    }
+    return 1;
+}
+
 // A container child drawn with the multipliers: an image, sprite or text whose render step is
 // Phaser's, submitted by the native SubmitterQuad.run with Phaser's setRenderOptions (the game's
 // own read the object, and might read its alpha), or with any setRenderOptions when fields_set
@@ -1670,6 +1800,16 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     JSValue steps = JS_PkrGet(ctx, TA, child, A__renderSteps);
     if (JS_IsException(steps)) return -1;
     JSValue step = JS_PkrGetIndex(ctx, steps, 0);
+    double clip[6];
+    int masked = 0;
+    if (JS_IsObject(step) && same_fn(step, filters_fn)) {
+        double n;
+        JS_FreeValue(ctx, step);
+        step = JS_PkrGetIndex(ctx, steps, 1);
+        masked = JS_IsException(step) || gnum(ctx, steps, A_length, &n) ? -1 : n != 2 || !same_fn(step, FN[F_textLazy]) ? 0 :
+                 mask_clip(ctx, child, dctx, camera, tm, clip);
+        if (masked <= 0) { JS_FreeValue(ctx, step), JS_FreeValue(ctx, steps); return masked; }
+    }
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
     bool lazy = same_fn(step, FN[F_textLazy]);
@@ -1710,13 +1850,17 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     if (text) { // TextWebGLRenderer: nothing for an empty text
         double w, h;
         if (tnum(ctx, child, A_width, A__pkr_width, &w) || tnum(ctx, child, A_height, A__pkr_height, &h)) goto out;
+        if (masked == 1 && (r = mask_shift(ctx, child, w, h, clip + 4)) <= 0) goto out;
+        r = -1;
         if (w == 0 || h == 0) { r = 1; goto out; }
     }
     if (add_to_render_list(ctx, camera, child)) goto out;
+    if (masked == 1) go_clip = clip;
     if (submit(ctx, sub, dctx, child, tm, tx, tf, JS_UNDEFINED, JS_UNDEFINED, m)) goto out;
     r = 1;
 out:
     go_text = false;
+    go_clip = NULL;
     JS_FreeValue(ctx, tx);
     JS_FreeValue(ctx, tf);
     JS_FreeValue(ctx, sub);
@@ -1812,6 +1956,33 @@ static int container_matrix(JSContext *ctx, JSValueConst ct, JSValueConst parent
     return 0;
 }
 
+// While a camera is drawn with an image covering all of its view (js/fastpath4.js 10): the containers that
+// image is in, and the index in each of the child it is in (or is): the ones before it aren't seen.
+#define COVER_MAX 8
+static struct { JSValue ct; int from; } cover[COVER_MAX], cover_last[COVER_MAX]; // (last: compared only)
+static int n_cover, n_cover_last;
+static uint32_t cover_id; // of what cover_last holds
+static int cover_from(JSValueConst ct) {
+    for (int i = 0; i < n_cover; i++) if (same_obj(cover[i].ct, ct)) return cover[i].from;
+    return 0;
+}
+// p4Cover(container, index, container, index...): for the camera drawn next; p4Cover(): none.
+static JSValue js_p4_cover(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    for (int i = 0; i < n_cover; i++) JS_FreeValue(ctx, cover[i].ct);
+    n_cover = 0;
+    for (int i = 0; i + 1 < argc && n_cover < COVER_MAX; i += 2) {
+        int from;
+        if (!JS_IsObject(argv[i]) || JS_ToInt32(ctx, &from, argv[i + 1])) return JS_EXCEPTION;
+        cover[n_cover].ct = JS_DupValue(ctx, argv[i]);
+        cover[n_cover++].from = from;
+    }
+    bool same = n_cover == n_cover_last;
+    for (int i = 0; i < n_cover && same; i++) same = same_obj(cover[i].ct, cover_last[i].ct) && cover[i].from == cover_last[i].from;
+    if (!same && n_cover) cover_id++, n_cover_last = n_cover, memcpy(cover_last, cover, sizeof cover);
+    return JS_UNDEFINED;
+}
+
 // Phaser's ContainerWebGLRenderer(renderer, container, drawingContext, parentMatrix, ...), with its
 // images, sprites and texts drawn by child_fast.
 static JSValue draw_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1843,7 +2014,7 @@ static JSValue draw_container(JSContext *ctx, JSValueConst this_val, int argc, J
     cur = JS_DupValue(ctx, base);
     mul_t m = {0, 0, 0, true};
     if (gnum(ctx, ct, A_alpha, &m.alpha) || gnum(ctx, ct, A_scrollFactorX, &m.sfx) || gnum(ctx, ct, A_scrollFactorY, &m.sfy)) goto out;
-    for (int64_t i = 0; i < (int64_t)n; i++) {
+    for (int64_t i = cover_from(ct); i < (int64_t)n; i++) {
         JSValue child = JS_PkrGetIndex(ctx, children, i);
         if (JS_IsException(child)) goto out;
         int rc = -1;
@@ -2016,6 +2187,7 @@ out:
 typedef struct {
     float parent[6], matrix[6], combined[6];
     bool has_parent, use_canvas;
+    uint32_t cover;        // cover_id for a container with a part not drawn, else 0
     JSValue camera, blend; // borrowed while comparing, held in a slot
 } keep_key;
 typedef struct {
@@ -2087,8 +2259,9 @@ static bool mat_read(JSContext *ctx, JSValueConst tm, float out[6]) {
     return m;
 }
 // What a drawing depends on besides its reads: the drawing context's fields and the matrices' contents.
-static bool keep_key_of(JSContext *ctx, JSValueConst dctx, JSValueConst parent, keep_key *k) {
+static bool keep_key_of(JSContext *ctx, JSValueConst ct, JSValueConst dctx, JSValueConst parent, keep_key *k) {
     memset(k, 0, sizeof *k);
+    for (int i = 0; i < n_cover; i++) if (same_obj(cover[i].ct, ct)) k->cover = cover_id;
     JSValue cam = JS_PkrGet(ctx, TA, dctx, A_camera), a = JS_UNDEFINED, b = JS_UNDEFINED;
     k->blend = JS_PkrGet(ctx, TA, dctx, A_blendMode);
     k->camera = cam;
@@ -2103,7 +2276,7 @@ static bool keep_key_of(JSContext *ctx, JSValueConst dctx, JSValueConst parent, 
     return ok;
 }
 static bool keep_key_same(JSContext *ctx, const keep_key *a, const keep_key *b) {
-    return same_obj(a->camera, b->camera) && a->has_parent == b->has_parent && a->use_canvas == b->use_canvas &&
+    return same_obj(a->camera, b->camera) && a->has_parent == b->has_parent && a->use_canvas == b->use_canvas && a->cover == b->cover &&
            !memcmp(a->parent, b->parent, sizeof a->parent) && !memcmp(a->matrix, b->matrix, sizeof a->matrix) &&
            !memcmp(a->combined, b->combined, sizeof a->combined) && JS_IsStrictEqual(ctx, a->blend, b->blend);
 }
@@ -2164,7 +2337,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
     k->seen = keep_tick;
     keep_key key;
     if (k->deps) {
-        if (keep_key_of(ctx, dctx, parent, &key) && keep_key_same(ctx, &key, &k->key) && JS_PkrDepsSame(ctx, k->deps)) {
+        if (keep_key_of(ctx, ct, dctx, parent, &key) && keep_key_same(ctx, &key, &k->key) && JS_PkrDepsSame(ctx, k->deps)) {
             st_keep_hit++, k->hits++;
             if (keep_check) {
                 keep_out now = {0};
@@ -2183,7 +2356,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
         keep_drop(ctx, k);
     }
     if (k->wait > 0) { k->wait--; return draw_container(ctx, this_val, argc, argv); }
-    if (!keep_key_of(ctx, dctx, parent, &key) || JS_PkrRecStart(ctx, dctx)) return draw_container(ctx, this_val, argc, argv);
+    if (!keep_key_of(ctx, ct, dctx, parent, &key) || JS_PkrRecStart(ctx, dctx)) return draw_container(ctx, this_val, argc, argv);
     keep_out out = {0};
     ko = &out;
     JSValue ret = draw_container(ctx, this_val, argc, argv);
@@ -3459,8 +3632,8 @@ void fastpath4_keep_text(char *out, size_t n, int frames) {
     static double hit, quads, changed;
     *out = 0;
     if (st_keep_hit > hit && frames > 0)
-        snprintf(out, n, ", reused %.0f quads in %.1f containers/frame (%.0f changed, %zu KB)", (st_keep_quads - quads) / frames,
-                 (st_keep_hit - hit) / frames, st_keep_changed - changed, keep_bytes >> 10);
+        snprintf(out, n, ", reused %.0f quads in %.1f containers/frame (%.0f changed, %d KB)", (st_keep_quads - quads) / frames,
+                 (st_keep_hit - hit) / frames, st_keep_changed - changed, (int)(keep_bytes >> 10));
     hit = st_keep_hit, quads = st_keep_quads, changed = st_keep_changed;
 }
 
@@ -3480,6 +3653,7 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
     JS_SetPropertyStr(ctx, o, "batchCalls", JS_NewFloat64(ctx, st_batch));
     JS_SetPropertyStr(ctx, o, "trimmed", JS_NewFloat64(ctx, st_trim));
+    JS_SetPropertyStr(ctx, o, "clipped", JS_NewFloat64(ctx, st_clip));
     JS_SetPropertyStr(ctx, o, "keepHits", JS_NewFloat64(ctx, st_keep_hit));
     JS_SetPropertyStr(ctx, o, "keepQuads", JS_NewFloat64(ctx, st_keep_quads));
     JS_SetPropertyStr(ctx, o, "keepRecorded", JS_NewFloat64(ctx, st_keep_rec));
@@ -3557,8 +3731,20 @@ static JSValue js_p4_trim_setup(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_NewBool(ctx, JS_IsFunction(ctx, trim_fn));
 }
 
+// p4ClipSetup(renderWebGLFilters, takeClip | null): masked texts drawn cut to the mask (see mask_clip) or not.
+static JSValue js_p4_clip_setup(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    bool on = argc > 1 && JS_IsFunction(ctx, argv[0]) && JS_IsFunction(ctx, argv[1]);
+    JS_FreeValue(ctx, filters_fn), JS_FreeValue(ctx, clip_fn);
+    filters_fn = on ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    clip_fn = on ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED;
+    return JS_NewBool(ctx, on);
+}
+
 void fastpath4_register(JSContext *ctx, JSValue native) {
-    trim_fn = JS_UNDEFINED;
+    trim_fn = filters_fn = clip_fn = JS_UNDEFINED;
+    JS_SetPropertyStr(ctx, native, "p4Cover", JS_NewCFunction(ctx, js_p4_cover, "p4Cover", 0));
+    JS_SetPropertyStr(ctx, native, "p4ClipSetup", JS_NewCFunction(ctx, js_p4_clip_setup, "p4ClipSetup", 2));
     JS_SetPropertyStr(ctx, native, "p4TrimSetup", JS_NewCFunction(ctx, js_p4_trim_setup, "p4TrimSetup", 1));
     JS_SetPropertyStr(ctx, native, "p4BindUniforms", JS_NewCFunction(ctx, js_p4_bind_uniforms, "p4BindUniforms", 4));
     JS_SetPropertyStr(ctx, native, "p4ApplyUniforms", JS_NewCFunction(ctx, js_p4_apply_uniforms, "p4ApplyUniforms", 3));

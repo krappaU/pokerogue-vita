@@ -2899,4 +2899,40 @@ The other three fixes for log322's black first battle frame:
   every interactive object, every frame, whether it would be drawn (1-3% in logs 346-349).
 - Longest pauses: fusing two Pokemon 5.0 s (updateFusionPalette's colour quantizer, plus a 1.5 s collection
   under the loading screen); enemy move choice 0.48-0.49 s twice; reward screen 0.39-0.66 s.
-- The new part of the `[perf]` line prints "zu KB": the Vita's printf has no %zu. To fix.
+- The new part of the `[perf]` line prints "zu KB": the Vita's printf has no %zu (fixed in 1.4.5).
+
+### Full-screen menu pages (runtime 1.4.5, game 1.12.3.3, Phaser 4.3.0, desktop, 2026-12-25)
+- Three things a page such as the party, summary or Pokédex screen paid for every frame:
+  1. Interactive objects under the page were asked each frame whether they would be drawn (`listInteractive`,
+     22-30% of the JS samples in log351). Only the input plugin wants to know, and only when two or more
+     objects are under a pointer: they are listed then (`js/fastpath4.js` 10).
+  2. What an opaque full-screen image hides was skipped only among the scene's own children. The image is
+     two or three containers deep (`ui` > `ui-MESSAGE` > the page), and those before it in each were drawn:
+     the item bars, the battle's message box and, under the summary, the whole party screen. Skipped too now
+     (`src/fastpath4.c` p4Cover). Draw calls on the summary's first page: 32 -> 12.
+  3. The scrolling descriptions (ability, moves, move info, challenges, mystery encounters) are texts with a
+     mask: a text drawn into its own texture, that into one of the screen's size, that times the mask's
+     onto the screen. The mask is one white rectangle, so an upright text's quad cut to it gives the
+     same pixels (`mask_clip`, group `masks`); 0.73 -> 0.52 ms of render on the summary by itself, and
+     three render targets fewer (two of the screen's size). Anything else masked is left to Phaser.
+- Phaser rounds a filtered object's texture up to whole pixels and centres the object in it before its zoom:
+  a text 268.000000002 px high is drawn half a game pixel lower than without a mask. Copied (`mask_shift`),
+  so nothing on the page moves.
+- Render of the frozen page, draw, buffer and clear calls off, back to back, p10 of two views each:
+  | page | 1.4.4 | 1.4.5 |
+  |---|---|---|
+  | party | 297 us | 184 us |
+  | summary, first page | 854 / 875 us | 351 / 343 us |
+  | summary, next page | 765 / 776 us | 387 / 387 us |
+  | Pokédex, a species | 542 / 557 us | 414 / 200 us |
+
+  GPU time isn't measured here; on the console it was 17-22 ms a frame on these pages (log351), over the
+  16.7 ms of 60 fps, so items 2 and 3 should count there. Not measured on the console yet.
+- Checked in the live game on the command menu, party, both summary pages, a move's menu and the Pokédex:
+  0 pixels differ from Phaser's own drawing, 114-116 interactive objects sort the same, 0 kept drawings
+  differ (also over 1800 frames of battle). tests/phaser4: 27 kinds of masked text, and the order and pixels under a
+  cover inside containers.
+- A trap for tests: cases run in one long frame got the runtime's own loading screen (after 2.5 s) in their
+  screenshots, looking like a random drawing fault.
+- The `[perf]` line's kept size reads "N KB" again (it said "zu KB" on the console).
+- Off: localStorage PKR_FP4_covers=0, PKR_FP4_masks=0.

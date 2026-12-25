@@ -28,6 +28,7 @@
 //     (Phaser 4.2.1 leaks it: the game's mask filters lost ~2 MB on the console each, 1.2.5; 4.3 deletes it).
 //
 // 15. Batch flushes of Phaser 4.3 in C: BatchHandlerQuad.run and the functions it calls (1.4.2).
+// 16. Masked texts drawn cut to the mask, without the three filter passes (1.4.5).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -51,7 +52,7 @@
   // wasn't tried: a class it is for is gone.
   const WHAT = { uniforms: "shader settings", texts: "text drawing", sprites: "sprite drawing", batches: "sprite batches", updates: "animation updates",
     animListeners: "animation events", setup: "creating objects", draws: "draw calls", flushes: "sprite batch drawing", tweens: "movement animations",
-    covers: "skipping what a menu hides", emit: "event calls", inputList: "input checks", dynTexture: "leftover textures" };
+    covers: "skipping what a menu hides", emit: "event calls", inputList: "input checks", dynTexture: "leftover textures", masks: "scrolling descriptions" };
   const REX = "menu text drawing", settled = new Set();
   const misfit = (name, why) => { settled.add(name); if (rt.compat) rt.compat.add(WHAT[name] || name, "js/fastpath4.js " + name + ": " + why); };
   const notNeeded = (name, why) => { settled.add(name); N.log("[fastpath4] " + name + ": not needed, " + why); };
@@ -1401,9 +1402,12 @@
   //     the scene holds an image that covers the whole camera view and hides what is under it
   //     (alpha 1 down its containers, normal blending, Phaser's own render nodes, multiply tint, no
   //     lighting, mask, filters, rotation or crop, every texel of its frame at alpha 255 by
-  //     src/gl.c's map), the top-level children before it aren't drawn. Of those, the interactive
-  //     ones still go in the camera's render list, in drawing order (the input plugin orders the
-  //     objects under the pointer by it). The image is looked for every COVER_SEARCH frames (a
+  //     src/gl.c's map), the top-level children before it aren't drawn, nor (1.4.5) those before it in
+  //     each container it is in (src/fastpath4.c p4Cover): the item bars, the battle's message box, the
+  //     party screen under the summary. They are still in the
+  //     camera's render list, in drawing order, when the input plugin orders the objects under the
+  //     pointer by it: put there then, not every frame (log351: with a hundred interactive objects
+  //     under a menu, 22-30% of the JS time). The image is looked for every COVER_SEARCH frames (a
   //     menu's first frames are drawn in full) and checked again every frame. PKR_FP4_covers=0 or
   //     PKR_COVER=0 in localStorage: off.
   const alphaBox = N.alphaBox, TMC = GO.Components.TransformMatrix;
@@ -1413,7 +1417,7 @@
   try { coverOff = g.localStorage.getItem("PKR_COVER") === "0"; } catch (e) { /* keep */ }
   if (alphaBox && RP && camNode && IPP && P.Geom && P.Geom.Rectangle && !coverOff) {
     const renderJS = RP.render, COVER_SEARCH = 30;
-    const coverStats = { frames: 0, skipped: 0 };
+    const coverStats = { frames: 0, skipped: 0, inside: 0 };
     rt.coverStats = () => Object.assign({}, coverStats);
     const tmpA = new TMC(), tmpB = new TMC(), tmpRect = new P.Geom.Rectangle();
     const frameOpaque = (frame) => {
@@ -1478,45 +1482,32 @@
         if (o.type === "Container" && o.list) listSkipped(o.list, camera);
       }
     };
-    // Only the input plugin reads the render list (sortGameObjects: which of the objects under a
-    // pointer is on top, by their order in it), so of the children not drawn only the interactive
-    // ones need to be there, in drawing order.
-    const listInteractive = (scene, children, k, camera) => {
-      const inp = scene.sys.input, il = inp && inp._list;
-      if (!Array.isArray(il)) {
-        for (let i = 0; i < k; i++) {
-          camera.addToRenderList(children[i]);
-          if (children[i].type === "Container" && children[i].list) listSkipped(children[i].list, camera);
+    // Only the input plugin reads the render list (sortGameObjects: which of two or more objects
+    // under a pointer is on top, by their order in it): what the last frame left out goes in then,
+    // before what it drew.
+    const sortJS = IPP.sortGameObjects;
+    // _pkrHidden: container (null: the scene), the children of it left out, container...; outermost first.
+    // A container is listed right before its children.
+    const listHidden = (camera) => {
+      const h = camera._pkrHidden, drawn = camera.renderList.splice(0), rl = camera.renderList;
+      camera._pkrHidden = null;
+      let n = 0;
+      for (let i = 0; i < h.length; i += 2) {
+        if (h[i]) {
+          const at = drawn.indexOf(h[i], n);
+          if (at < 0) continue;
+          while (n <= at) rl.push(drawn[n++]);
         }
-        return;
+        listSkipped(h[i + 1], camera);
       }
-      let found = null;
-      for (let j = 0; j < il.length; j++) {
-        const o = il[j];
-        if (!o.willRender(camera)) continue;
-        const path = [];
-        let top = o, ok = true;
-        while (top.parentContainer) {
-          const p = top.parentContainer;
-          if (!p.willRender(camera)) { ok = false; break; }
-          path.push(p.list.indexOf(top));
-          top = p;
-        }
-        if (!ok) continue;
-        const t = children.indexOf(top);
-        if (t < 0 || t >= k) continue;
-        path.push(t);
-        (found || (found = [])).push([path.reverse(), o]);
-      }
-      if (!found) return;
-      if (found.length > 1) found.sort((a, b) => {
-        const p = a[0], q = b[0];
-        for (let i = 0; i < p.length && i < q.length; i++) if (p[i] !== q[i]) return p[i] - q[i];
-        return p.length - q.length; // a container before what it holds
-      });
-      for (let i = 0; i < found.length; i++) camera.addToRenderList(found[i][1]);
+      while (n < drawn.length) rl.push(drawn[n++]);
+    };
+    const sortGameObjects = function sortGameObjects(objects, pointer) {
+      if (objects.length > 1 && pointer.camera && pointer.camera._pkrHidden) listHidden(pointer.camera);
+      return sortJS.call(this, objects, pointer);
     };
     const render = function render(scene, children, camera) {
+      camera._pkrHidden = null;
       if (this.contextLost || !Array.isArray(children) || children.length < 2 || camera.scrollX !== 0 || camera.scrollY !== 0 ||
           camera.alpha !== 1 || camera.rotation !== 0 || camera.mask || camera.forceComposite || filtered(camera))
         return renderJS.call(this, scene, children, camera);
@@ -1529,20 +1520,32 @@
       camera._pkrCoverIn--;
       camera._pkrCover = c;
       if (!c) return renderJS.call(this, scene, children, camera);
-      let top = c;
-      while (top.parentContainer) top = top.parentContainer;
+      // The containers it is in, drawn by src/fastpath4.c: from the child it is in.
+      const inside = [], hidden = [];
+      let top = c, left = 0;
+      for (let p; (p = top.parentContainer); top = p) {
+        const i = p.list.indexOf(top), steps = p._renderSteps;
+        if (i <= 0 || !renderOn || !N.p4Cover || steps.length !== 1 || steps[0] !== ContainerP.renderWebGL || inside.length >= 16) continue;
+        inside.unshift(p, i);
+        hidden.unshift(p, p.list.slice(0, i));
+        left += i;
+      }
       const k = children.indexOf(top);
-      if (k <= 0) return renderJS.call(this, scene, children, camera);
+      if (k < 0 || k + left === 0) return renderJS.call(this, scene, children, camera);
       coverStats.frames++;
       coverStats.skipped += k;
-      listInteractive(scene, children, k, camera);
-      return renderJS.call(this, scene, children.slice(k), camera);
+      coverStats.inside += left;
+      hidden.unshift(null, children.slice(0, k));
+      camera._pkrHidden = hidden;
+      if (!left) return renderJS.call(this, scene, children.slice(k), camera);
+      N.p4Cover.apply(N, inside);
+      try { return renderJS.call(this, scene, children.slice(k), camera); } finally { N.p4Cover(); }
     };
     offer("covers", [
       [renderJS, "724712b1", "WebGLRenderer.render"], [camNode.run, "4e1d9788", "RenderNodes.Camera.run"],
       [CamP.preRender, "c01bd2a6|47513e86", "Camera.preRender"], [BaseCamP.addToRenderList, "1cf57af1", "BaseCamera.addToRenderList"],
       [IPP.sortGameObjects, "bb42ca17", "InputPlugin.sortGameObjects"],
-    ], [[RP, "render", render]]);
+    ], [[RP, "render", render], [IPP, "sortGameObjects", sortGameObjects]]);
     rt.coverFind = (list, camera) => findCover(list, camera); // probes
   }
 
@@ -1715,6 +1718,68 @@
     ], [[TS, "init", init]]);
   }
 
+  // 16. Masked texts (src/fastpath4.c mask_clip). The game's scrolling descriptions are texts masked by a
+  //     Graphics with one white rectangle, read once (its addMask sets autoUpdate = false). takeClip
+  //     says whether a mask is that, when Phaser would draw it into a texture of the screen's size, and
+  //     keeps the rectangle, in the camera's view, for the native code to cut the text's quad to.
+  //     needsUpdate stays true for Phaser (as 2), so whatever it draws itself later has its texture made then.
+  let clipFn = null;
+  const FM = P.Filters && P.Filters.Mask, CF = C.Filters, RFM = RNs.FilterMask, G = GO.Graphics;
+  const clipStats = { taken: 0, left: 0 };
+  rt.clipStats = clipStats; // tests
+  if (!renderOn) settled.add("masks"); // (part of the sprites' native code, reported there)
+  if (N.p4ClipSetup && renderOn && FM && CF && RFM && G && RNs.Camera) {
+    const graphicsStep = G.prototype.renderWebGL, filtersStep = CF.renderWebGLFilters;
+    const IDENTITY = [1, 0, 0, 1, 0, 0];
+    const identity = (m) => !!m && !!m.matrix && IDENTITY.every((v, i) => m.matrix[i] === v);
+    // The one opaque rectangle a Graphics draws, [x, y, width, height], or null.
+    const oneRect = (buf) => {
+      let r = null, alpha = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const op = buf[i];
+        if (op === 1) continue;                          // BEGIN_PATH
+        else if (op === 6) i += 3;                       // LINE_STYLE
+        else if (op === 7) alpha = buf[i + 2], i += 2;   // FILL_STYLE
+        else if (op === 3 && !r && alpha === 1) r = buf.slice(i + 1, i + 5), i += 4; // FILL_RECT
+        else return null;
+      }
+      return r && r.length === 4 && r.every(Number.isFinite) && r[2] > 0 && r[3] > 0 ? r : null;
+    };
+    const rectOf = (f, camera, text) => {
+      const m = f.maskGameObject, fc = text.filterCamera, p = f.paddingOverride;
+      if (!(f instanceof FM) || f.viewTransform !== "world" || f.viewCamera || f.scaleFactor !== 1 || !f.allowBaseDraw) return null;
+      if (p && (p.x || p.y || p.width || p.height)) return null;
+      if (!text.filtersAutoFocus || fc.alpha !== 1 || fc.backgroundColor.alphaGL > 0) return null;
+      if (camera !== rt.renderer.currentViewCamera || camera.x || camera.y || !identity(camera.matrixExternal) ||
+        !identity(camera.matrix) || !identity(camera.matrixCombined)) return null;
+      if (!m || !m.scene || m.type !== "Graphics" || m.parentContainer || m._renderSteps.length !== 1 || m._renderSteps[0] !== graphicsStep) return null;
+      if (m.alpha !== 1 || m.rotation || !(m.scaleX > 0) || !(m.scaleY > 0) || m.lighting || m.blendMode !== 0) return null;
+      if (camera.scrollX * (1 - m.scrollFactorX) || camera.scrollY * (1 - m.scrollFactorY)) return null;
+      const r = oneRect(m.commandBuffer);
+      return r && [m.x + r[0] * m.scaleX, m.y + r[1] * m.scaleY, m.x + (r[0] + r[2]) * m.scaleX, m.y + (r[1] + r[3]) * m.scaleY];
+    };
+    const takeClip = (f, camera, text) => {
+      f._pkrClip = rectOf(f, camera, text);
+      f._pkrClipCam = camera;
+      if (!f._pkrClip) { clipStats.left++; return false; }
+      clipStats.taken++;
+      f.needsUpdate = 2;
+      return true;
+    };
+    const had = groups.length;
+    offer("masks", [
+      [filtersStep, "88bab156|4ae7e3e6", "Filters.renderWebGLFilters"], [CF.willRenderFilters, "a96ba112", "Filters.willRenderFilters"],
+      [CF.enableFilters, "29940f07", "Filters.enableFilters"], [CF.focusFilters, "ebc11a57", "Filters.focusFilters"],
+      [CF.focusFiltersOnCamera, "b4f41c42", "Filters.focusFiltersOnCamera"], [CF.setFilterSize, "c0b4c46a", "Filters.setFilterSize"],
+      [FM, "d46fc875", "Mask"], [FM.prototype.updateDynamicTexture, "b0740543", "Mask.updateDynamicTexture"], [FM.prototype.setGameObject, "c3bc608e", "Mask.setGameObject"],
+      [RFM.prototype.setupTextures, "fb3f1242", "FilterMask.setupTextures"], [RFM.prototype.setupUniforms, "4abef406", "FilterMask.setupUniforms"],
+      [RNs.Camera.prototype.run, "4e1d9788", "Camera.run"], [G.prototype.fillRect, "6c4d9ebc", "Graphics.fillRect"],
+      [G.prototype.fillStyle, "92645d1b", "Graphics.fillStyle"], [graphicsStep, "f38f3af6", "GraphicsWebGLRenderer"],
+      [P.Textures.DynamicTexture.prototype.startCapture, "f47ddf18", "DynamicTexture.startCapture"],
+    ], []);
+    if (groups.length > had) clipFn = (now) => N.p4ClipSetup(filtersStep, now ? takeClip : null);
+  }
+
   if (!fpOff) for (const name in WHAT) if (!settled.has(name) && !(name === "covers" && coverOff)) misfit(name, "not tried, something it is for is gone");
 
   let on = false;
@@ -1730,6 +1795,7 @@
       for (const gr of groups) for (const [o, k, orig, fast] of gr.swaps) o[k] = on ? fast : orig;
       if (renderOn) N.p4RenderEnable(on, +keepOn);
       if (trimFn) N.p4TrimSetup(on ? trimFn : null);
+      if (clipFn) clipFn(on);
     },
   };
   N.log("[fastpath4] ready: " + (groups.map((gr) => gr.name).join(", ") || "none") + (trimFn ? " | trimmed quads" : ""));
