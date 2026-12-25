@@ -2811,3 +2811,24 @@ The other three fixes for log322's black first battle frame:
 - Checked: live game 1.12.3.3 (Phaser 4.3.0), compiled anew: everything applies. With a fingerprint,
   a group, a menu's name and a rule made not to fit: all four listed and told, the game played on to a
   battle; second start: listed, no message. Tests: smoke (both starts), phaser4 (nothing reported).
+
+### "24 fps after a game update" (log346, log348, 2026-12-25)
+- The owner reported about 24 fps in game on 1.4.3. log348 is ~50 s of one battle: wave 114, a double
+  battle in the factory. No errors; `[compat] everything applies`, every fast path installed.
+- The game's last update is from 2026-12-21 20:44 UTC (manifest.json; common-Ccgp20RH,
+  battle-scene-BGSwRGDZ): log346 (1.4.2, 12-22) ran it already, and compiled it with its rules applied.
+- Double battles, 10 s reports with 17+ draw calls a frame and at least 24 fps (so without loading):
+
+  | log | runtime | game files | reports | fps | JS p50 | draw calls |
+  |---|---|---|---|---|---|---|
+  | 338 | 1.3 | before 12-21 | 22 | 27.5 | 31.9 ms | 23.4 |
+  | 343 | 1.3.2 | before 12-21 | 4 | 31.9 | 28.4 ms | 22.8 |
+  | 346 | 1.4.2 | after | 12 | 29.3 | 29.2 ms | 22.5 |
+  | 348 | 1.4.3 | after | 4 | 28.1 | 32.1 ms | 24.2 |
+
+  Reports of 24-25 fps are in log338's double battles too. So neither the update nor 1.4.3 shows as a
+  slowdown; log348 is too short to rule out a small one.
+- **1.4.2's batch flushes: the ~2 ms a frame estimated from the desktop can't be seen** in these numbers;
+  battles differ by more than that.
+- Rendering is ~70% of the JS samples in battle, but samples count JS operations: a log with
+  sample_ms=1 from a double battle is needed to say what takes the time.
