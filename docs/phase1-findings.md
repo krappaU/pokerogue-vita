@@ -2936,3 +2936,32 @@ The other three fixes for log322's black first battle frame:
   screenshots, looking like a random drawing fault.
 - The `[perf]` line's kept size reads "N KB" again (it said "zu KB" on the console).
 - Off: localStorage PKR_FP4_covers=0, PKR_FP4_masks=0.
+
+### The enemy's pause before a turn (runtime 1.4.6, game 1.12.3.3, desktop, 2026-12-25)
+- Choosing the last command runs both enemies' move choices, the turn order and the first move's start in
+  one frame or two: 480-494 ms each on the console in log351. The choice simulates every move against every
+  target, and asks the same things thousands of times.
+- What was done (rules in `src/gamefix.c`, natives in `src/battle.c`):
+  1. `instanceof` looks `Symbol.hasInstance` up only once something defines it (`patches/quickjs-0010`):
+     45 -> 12 ns.
+  2. Ability hooks and move effects that the ability or move doesn't have are skipped before the game
+     builds and filters its lists; items of a class are picked natively.
+  3. The answers kept within one choice (1.4.x kept some in JS) are kept natively, by method, Pokémon,
+     arguments and options, for more methods. An answer whose working out moved the random numbers is
+     never kept. The methods are swapped only during a choice.
+  4. The turn order: speeds asked once per sort, the shuffle of ties (seeded by wave, turn and length)
+     once per turn.
+  5. A trainer's thoughts about switching keep answers too: 1.44 -> 0.54 ms for four on the bench.
+  6. `getElementById` (the touch controls, at every menu change) walks the page without the selector code.
+- Live double battle, both enemies' choices: 1.4.5 13.3-13.8 ms, 1.4.6 3.5-3.8 ms (28.6 with all of it
+  off). Turn start 4.19 -> 0.72 ms, move start 2.26 -> 0.58 ms (all off / on, 1.4.5 is in between). Not measured
+  on the console yet.
+- Checked in the live game with random situations (Pokémon, abilities, items, weather, stats, statuses), each
+  chosen with the shortcuts on and off, comparing moves, targets, random numbers, every number that went
+  through Math.*, speed orders, effectiveness, accuracy, stats and switch scores: 3310 situations, 6620
+  choices, no different result. One number was not worked out with the shortcuts: the HP for an ability's
+  own condition, asked for a hook the Pokémon's abilities don't have. All ability conditions only read.
+- About 5.1 million repeated questions asked again in the game's own code: one different answer (Present's
+  random power, which isn't kept).
+- Tried and left out: number holders without a class field (245 -> 183 ns each, nothing measurable in a choice).
+- Off: `__rt.aiMemo = false`, `__rt.battleHooks = false`, or `gamefix=0`.

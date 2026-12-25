@@ -429,6 +429,64 @@ static const fix FIXES[] = {
      "@1.sort((@2,@3)=>{let @4=getPokemon(@2[0]).getEffectiveStat(5);return getPokemon(@3[0]).getEffectiveStat(5)-@4})",
      "globalThis.__pkrSpeedSort(@1,getPokemon)",
      NULL, "sortBySpeed", 0, "loading-scene"},
+    {"trainer's switch choice remembers what it asks again",
+     "let @1=@2.getPartyMemberMatchupScores(@3.trainerSlot,!0);if(@1.length>0){let @4=@5.map(@6=>@3.getMatchupScore(@6)),",
+     "let @1=globalThis.__pkrMatchups(@3,()=>@2.getPartyMemberMatchupScores(@3.trainerSlot,!0));"
+     "if(@1.length>0){let @4=globalThis.__pkrMatchups(@3,()=>@5.map(@6=>@3.getMatchupScore(@6))),",
+     NULL, "getPartyMemberMatchupScores", 0, "battle-scene"},
+    // Every phase taken off the queue sorts by speed, after a shuffle seeded from the wave, the turn and the
+    // list's length alone: the same order each time, so it is worked out once.
+    {"speed ties shuffled once per turn",
+     "function shufflePokemonList(@1){@2.executeWithSeedOffset(()=>{@3(@1)},@2.currentBattle.turn*1e3+@1.length,@2.waveSeed)}",
+     "function shufflePokemonList(@1){globalThis.__pkrShuffle(@1,@2.currentBattle.turn*1e3+@1.length,@2.waveSeed,"
+     "(pkrL,pkrO,pkrS)=>@2.executeWithSeedOffset(()=>{@3(pkrL)},pkrO,pkrS))}",
+     NULL, "shufflePokemonList", 0, "loading-scene"},
+    // The battle rules ask for ability hooks ("does anything change this stat?") by the hundred: ~850
+    // times for two enemies' choices, and nearly always neither ability of the Pokemon has that hook.
+    // The game then still works out, for each of the two, whether it counts at the moment, and looks
+    // through its attributes. src/battle.c remembers which hooks an ability has. The first two
+    // functions are only checked: that nothing else happens in them if there is no such attribute.
+    {"ability hooks no ability has are skipped",
+     "function applySingleAbAttrs(@1,@2,{attrFilter:@3=()=>!0,messages:@4}={}){let{simulated:@5=!1,passive:@6=!1,pokemon:@7}=@2;"
+     "if(!@7.canApplyAbility(@6)||@6&&@7.getPassiveAbility().id===@7.getAbility().id)return;"
+     "let @8=@6?@7.getPassiveAbility():@7.getAbility(),@9=@8.getAttrs(@1);for(let @A of @9){if(!@3(@A))continue;"
+     "let @B=@A.getCondition();if(@B&&!@B(@7)||!@A.canApply(@2))continue;let @C=!1;"
+     "@A.showAbility&&!@5&&(@D.phaseManager.queueAbilityDisplay(@7,@6,!0),@C=!0);let @E=@A.getTriggerMessage(@2,@8.name);"
+     "@E&&(@5||@D.phaseManager.queueMessage(@E),@4?.push(@E)),@A.apply(@2),@C&&@D.phaseManager.queueAbilityDisplay(@7,@6,!1),"
+     "@5||(@7.waveData.abilitiesApplied.add(@8.id),@7.summonData.abilitiesApplied.add(@8.id))}}"
+     "function applyAbAttrsInternal(@F,@G,@H){if(@G.pokemon){if(@G.passive!==void 0)applySingleAbAttrs(@F,@G,@H);"
+     "else{for(let @I of[!1,!0])@G.passive=@I,applySingleAbAttrs(@F,@G,@H);@G.passive=void 0}}}"
+     "function applyAbAttrs(@J,@K,@L){applyAbAttrsInternal(@J,@K,{messages:@L})}",
+     "function applySingleAbAttrs(@1,@2,{attrFilter:@3=()=>!0,messages:@4}={}){let{simulated:@5=!1,passive:@6=!1,pokemon:@7}=@2;"
+     "if(!@7.canApplyAbility(@6)||@6&&@7.getPassiveAbility().id===@7.getAbility().id)return;"
+     "let @8=@6?@7.getPassiveAbility():@7.getAbility(),@9=@8.getAttrs(@1);for(let @A of @9){if(!@3(@A))continue;"
+     "let @B=@A.getCondition();if(@B&&!@B(@7)||!@A.canApply(@2))continue;let @C=!1;"
+     "@A.showAbility&&!@5&&(@D.phaseManager.queueAbilityDisplay(@7,@6,!0),@C=!0);let @E=@A.getTriggerMessage(@2,@8.name);"
+     "@E&&(@5||@D.phaseManager.queueMessage(@E),@4?.push(@E)),@A.apply(@2),@C&&@D.phaseManager.queueAbilityDisplay(@7,@6,!1),"
+     "@5||(@7.waveData.abilitiesApplied.add(@8.id),@7.summonData.abilitiesApplied.add(@8.id))}}"
+     "function applyAbAttrsInternal(@F,@G,@H){if(@G.pokemon){if(@G.passive!==void 0)applySingleAbAttrs(@F,@G,@H);"
+     "else{for(let @I of[!1,!0])@G.passive=@I,applySingleAbAttrs(@F,@G,@H);@G.passive=void 0}}}"
+     "function applyAbAttrs(@J,@K,@L){globalThis.__pkrNoHook(@J,@K)||applyAbAttrsInternal(@J,@K,{messages:@L})}",
+     NULL, "applyAbAttrsInternal", 0, "loading-scene"},
+    // The same for a move's attributes, by class name.
+    {"move effects a move doesn't have are skipped",
+     "function applyMoveAttrsInternal(@1,@2,@3,@4,@5){@4.attrs.filter(@6=>@1(@6)).forEach(@7=>@7.apply(@2,@3,@4,@5))}"
+     "function applyMoveChargeAttrsInternal(@8,@9,@A,@B,@C){@B.chargeAttrs.filter(@D=>@8(@D)).forEach(@E=>@E.apply(@9,@A,@B,@C))}"
+     "function applyMoveAttrs(@F,@G,@H,@I,...@J){applyMoveAttrsInternal(@K=>@K.is(@F),@G,@H,@I,@J)}",
+     "function applyMoveAttrsInternal(@1,@2,@3,@4,@5){@4.attrs.filter(@6=>@1(@6)).forEach(@7=>@7.apply(@2,@3,@4,@5))}"
+     "function applyMoveChargeAttrsInternal(@8,@9,@A,@B,@C){@B.chargeAttrs.filter(@D=>@8(@D)).forEach(@E=>@E.apply(@9,@A,@B,@C))}"
+     "function applyMoveAttrs(@F,@G,@H,@I,...@J){globalThis.__pkrNoAttr(@F,@I)||applyMoveAttrsInternal(@K=>@K.is(@F),@G,@H,@I,@J)}",
+     NULL, "applyMoveAttrsInternal", 0, "loading-scene"},
+    // Each stat, power and accuracy the rules work out goes through the player's or the enemies' items
+    // for those of a class: dozens of items late in a run, a hundred times per enemy choice.
+    {"items of a class picked natively (all)",
+     "applyModifiers(@1,@2=!0,...@3){let @4=(@2?this.modifiers:this.enemyModifiers).filter(@5=>@5 instanceof @1&&@5.shouldApply(...@3));",
+     "applyModifiers(@1,@2=!0,...@3){let @4=globalThis.__pkrOfClass(@2?this.modifiers:this.enemyModifiers,@1).filter(@5=>@5.shouldApply(...@3));",
+     NULL, "applyModifiers", 0, "battle-scene"},
+    {"items of a class picked natively (first)",
+     "applyModifier(@1,@2=!0,...@3){let @4=(@2?this.modifiers:this.enemyModifiers).filter(@5=>@5 instanceof @1&&@5.shouldApply(...@3));",
+     "applyModifier(@1,@2=!0,...@3){let @4=globalThis.__pkrOfClass(@2?this.modifiers:this.enemyModifiers,@1).filter(@5=>@5.shouldApply(...@3));",
+     NULL, "applyModifier", 0, "battle-scene"},
     {"starter tooltips replaced, not added (ability, passive)",
      "this.pokemonAbilityText.off(`pointerover`),this.pokemonPassiveText.off(`pointerover`)",
      "this.pokemonAbilityText.off(`pointerover`).off(`pointerout`),this.pokemonPassiveText.off(`pointerover`).off(`pointerout`)",

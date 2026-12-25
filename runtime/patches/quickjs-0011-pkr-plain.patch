@@ -1,0 +1,78 @@
+For src/battle.c, which keeps the battle rules' answers by their arguments: a plain options object's
+values with its layout (two literals with the same names in the same order share it), whether two
+values are the same bit for bit, and an array's elements in place.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -60771,6 +60771,52 @@
+     return p->u.typed_array->buffer->u.array_buffer->data + p->u.typed_array->offset;
+ }
+ 
++int JS_PkrPlain(JSContext *ctx, JSValueConst obj, void **layout, JSValueConst *vals, int max)
++{
++    JSObject *p;
++    JSShape *sh;
++    JSShapeProperty *prs;
++    int i;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return -1;
++    p = JS_VALUE_GET_OBJ(obj);
++    sh = p->shape;
++    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || !sh->is_hashed || sh->prop_count > max ||
++        sh->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))
++        return -1;
++    prs = get_shape_prop(sh);
++    for (i = 0; i < sh->prop_count; i++, prs++) {
++        if (prs->atom == JS_ATOM_NULL || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
++            return -1;
++        vals[i] = safe_const(p->prop[i].u.value);
++    }
++    *layout = js_dup_shape(sh);
++    return sh->prop_count;
++}
++
++void JS_PkrFreeLayout(JSContext *ctx, void *layout)
++{
++    js_free_shape(ctx->rt, layout);
++}
++
++bool JS_PkrSame(JSValueConst a, JSValueConst b)
++{
++    return pkr_same(a, b);
++}
++
++const JSValueConst *JS_PkrElements(JSValueConst obj, uint32_t *count)
++{
++    static const JSValueConst none[1]; /* (an empty one may have no block) */
++    JSObject *p;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return NULL;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (p->class_id != JS_CLASS_ARRAY || !p->fast_array)
++        return NULL;
++    *count = p->u.array.count;
++    return *count ? vc(p->u.array.u.values) : none;
++}
++
+ JSValue JS_GetTypedArrayBuffer(JSContext *ctx, JSValueConst obj,
+                                size_t *pbyte_offset,
+                                size_t *pbyte_length,
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1143,6 +1143,16 @@
+ JS_EXTERN uint32_t JS_PkrEpoch(JSContext *ctx); /* how often a watched prototype or object changed its layout */
+ /* PKR: a typed array's elements, type and length; NULL if obj isn't one (or its buffer is gone). */
+ JS_EXTERN void *JS_PkrTypedArray(JSValueConst obj, int *type, uint32_t *count);
++/* PKR: the values of a plain object with only data properties (an options literal), in the order of its
++   layout, not duplicated: their count, or -1 if obj isn't one or has more than max. *layout is its
++   layout, held until JS_PkrFreeLayout: another plain object has the same names in the same order if
++   its layout is the same. */
++JS_EXTERN int JS_PkrPlain(JSContext *ctx, JSValueConst obj, void **layout, JSValueConst *vals, int max);
++JS_EXTERN void JS_PkrFreeLayout(JSContext *ctx, void *layout);
++/* PKR: whether a and b are the same value, bit for bit (strings: the same string in memory). */
++JS_EXTERN bool JS_PkrSame(JSValueConst a, JSValueConst b);
++/* PKR: obj's elements if it is an array that keeps them in one block (no holes, no accessors). */
++JS_EXTERN const JSValueConst *JS_PkrElements(JSValueConst obj, uint32_t *count);
+ 
+ JS_EXTERN JSValue JS_NewTypedArray(JSContext *ctx, int argc, JSValueConst *argv,
+                                    JSTypedArrayEnum array_type);

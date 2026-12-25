@@ -1,0 +1,72 @@
+`x instanceof Class` looked Symbol.hasInstance up through the class's whole prototype chain and called
+Function.prototype's function for it. While no object has its own Symbol.hasInstance (noted when a
+property of that name is added anywhere else) and no proxy is in the way, that is what is found, so
+the check it makes is done at once: 45 -> 12 ns on the desktop. PokeRogue's battle rules filter lists
+of abilities, move effects and items by class thousands of times per enemy move choice.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -337,6 +337,7 @@
+ struct JSRuntime {
+     uint32_t pkr_epoch; /* PKR: counts changes of watched prototypes */
+     struct JSPkrRec *pkr_rec; /* PKR: the reads being recorded, if any */
++    bool pkr_has_instance; /* PKR: some object has its own Symbol.hasInstance (besides Function.prototype) */
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+@@ -8932,13 +8933,46 @@
+     return ret;
+ }
+ 
++/* PKR: `val instanceof f` for an ordinary class or function while no object has its own
++   Symbol.hasInstance: the lookup would find Function.prototype's, and that does this.
++   true, false or -1: another case. */
++static int pkr_instance_of(JSContext *ctx, JSValueConst val, JSObject *f)
++{
++    JSObject *p, *proto;
++    JSProperty *pr;
++    JSShapeProperty *prs;
++
++    if (ctx->rt->pkr_has_instance || f->class_id != JS_CLASS_BYTECODE_FUNCTION)
++        return -1;
++    for (p = f->shape->proto; p; p = p->shape->proto)
++        if (p->is_exotic) /* a proxy would be asked */
++            return -1;
++    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
++        return false;
++    prs = find_own_property(&pr, f, JS_ATOM_prototype);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
++        return -1;
++    proto = JS_VALUE_GET_OBJ(pr->u.value);
++    p = JS_VALUE_GET_OBJ(val);
++    while (p->shape->proto) {
++        p = p->shape->proto;
++        if (p == proto)
++            return true;
++    }
++    return p->class_id == JS_CLASS_PROXY ? -1 : false;
++}
++
+ /* return true, false or (-1) in case of exception */
+ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
+ {
+     JSValue method;
++    int r;
+ 
+     if (!JS_IsObject(obj))
+         goto fail;
++    r = pkr_instance_of(ctx, val, JS_VALUE_GET_OBJ(obj)); /* PKR */
++    if (r >= 0)
++        return r;
+     method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_hasInstance);
+     if (JS_IsException(method))
+         return -1;
+@@ -10245,6 +10279,8 @@
+ 
+     if (unlikely(p->pkr_watched)) /* PKR */
+         ctx->rt->pkr_epoch++;
++    if (unlikely(prop == JS_ATOM_Symbol_hasInstance) && p != JS_VALUE_GET_OBJ(ctx->function_proto)) /* PKR */
++        ctx->rt->pkr_has_instance = true;
+     if (unlikely(p->is_prototype)) {
+         /* track addition of small integer properties to
+            Array.prototype and Object.prototype */

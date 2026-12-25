@@ -282,41 +282,51 @@
     for (const icon of pool.values()) if (icon.scene) icon.destroy();
   } });
   // The enemy's move choice (gamefix.c "enemy move choice remembers what it asks again"): within one
-  // getNextMove, these Pokemon methods remember their answer per Pokemon (and first argument, a flag
-  // for two of them), and sortInSpeedOrder its order per list; speeds (__pkrSpeedSort) are kept too.
-  // The choice only simulates, so nothing they read changes during it. The methods are swapped in on
-  // the prototype that defines them for the choice and put back after. Switch: __rt.aiMemo = false.
-  const AI_KEPT = ["canApplyAbility", "getAbility", "getPassiveAbility", "hasPassive"];
+  // getNextMove, src/battle.c remembers the answers of the methods below per Pokemon and arguments,
+  // sortInSpeedOrder its order per list, and speeds (__pkrSpeedSort) are kept too. The choice only
+  // simulates, so nothing they read changes during it. The methods are swapped on the prototypes that
+  // define them for the choice and put back after. Switch: __rt.aiMemo = false.
+  const KEEP_POKEMON = ["canApplyAbility", "getAbility", "getPassiveAbility", "hasPassive", "hasAbility", "hasAbilityWithAttr", "isActive",
+    "isOnField", "getFieldIndex", "getBattlerIndex", "getAlly", "getTeraType", "getMoveType", "isForciblyGrounded", "isForciblyUngrounded",
+    "isGrounded", "getEffectiveStat"];
+  const KEEP_LISTS = ["getOpponents", "getTypes"], KEEP_FIELD = ["getField", "getPlayerField", "getEnemyField"], KEEP_MOVE = ["getTargetBenefitScore"];
   let aiMemo = null;
-  const aiStats = { choices: 0, calls: 0, kept: 0, speeds: 0, speedsKept: 0, orders: 0, ordersKept: 0 };
-  function keepAnswers(pokemon) {
-    const undo = [];
-    for (const name of AI_KEPT) {
-      let owner = pokemon;
-      while (owner && !Object.prototype.hasOwnProperty.call(owner, name)) owner = Object.getPrototypeOf(owner);
-      if (!owner || owner === pokemon || typeof owner[name] !== "function") continue;
-      const orig = owner[name], answers = new Map();
-      owner[name] = function (flag) {
-        if (arguments.length > 1) return orig.apply(this, arguments);
-        aiStats.calls++;
-        let m = answers.get(this);
-        if (!m) answers.set(this, (m = [undefined, undefined]));
-        const k = flag ? 1 : 0;
-        if (m[k] !== undefined) { aiStats.kept++; return m[k]; }
-        return (m[k] = orig.apply(this, arguments));
-      };
-      undo.push(() => { owner[name] = orig; });
+  const aiStats = { choices: 0, speeds: 0, speedsKept: 0, orders: 0, ordersKept: 0 };
+  const keptFor = new WeakSet(); // prototypes whose methods were given to battle.c
+  // Every definition of these methods along o's prototypes (a class may call the one it overrides).
+  function keepAnswers(o, names, lists) {
+    for (let p = o && Object.getPrototypeOf(o); p && p !== Object.prototype && !keptFor.has(p); p = Object.getPrototypeOf(p)) {
+      keptFor.add(p);
+      for (const n of names) if (Object.hasOwn(p, n)) N.choiceKeep(p, n, false);
+      for (const n of lists) if (Object.hasOwn(p, n)) N.choiceKeep(p, n, true);
     }
-    return undo;
   }
-  Object.defineProperty(g, "__pkrAIStats", { value: () => Object.assign({}, aiStats) });
+  Object.defineProperty(g, "__pkrAIStats", { value: () => Object.assign(N.battleStats(), aiStats) });
+  // fn with those answers kept; pokemon: the ones it asks most.
+  function keeping(pokemon, fn) {
+    const scene = pokemon[0].scene;
+    keepAnswers(scene, [], KEEP_FIELD);
+    for (const p of pokemon) keepAnswers(p, KEEP_POKEMON, KEEP_LISTS);
+    if (!N.choiceBegin(scene && scene.currentBattle, g.Phaser && g.Phaser.Math && g.Phaser.Math.RND)) return fn(); // (already kept)
+    try { return fn(); } finally { N.choiceEnd(); }
+  }
   Object.defineProperty(g, "__pkrAIChoice", { value: (pokemon, fn) => {
     if (aiMemo || rt.aiMemo === false) return fn();
     aiMemo = { speed: new Map(), orders: [] };
     aiStats.choices++;
-    const undo = keepAnswers(pokemon);
-    try { return fn(); } finally { aiMemo = null; for (const u of undo) u(); }
+    const scene = pokemon.scene, moves = pokemon.moveset;
+    if (Array.isArray(moves)) for (const m of moves) if (m && typeof m.getMove === "function") keepAnswers(m.getMove(), KEEP_MOVE, []);
+    try { return keeping([pokemon].concat(scene && scene.getField ? scene.getField(true) : []), fn); } finally { aiMemo = null; }
   } });
+  // A trainer's thoughts about switching (gamefix.c "trainer's switch choice remembers what it asks
+  // again"): each benched Pokemon weighed against each opponent, which only simulates too.
+  Object.defineProperty(g, "__pkrMatchups", { value: (pokemon, fn) => (aiMemo || rt.aiMemo === false ? fn() : keeping([pokemon], fn)) });
+  // Hooks and move effects nobody has, and the items of a class (gamefix.c "ability hooks no ability has
+  // are skipped" and the rules after it): src/battle.c. Switch: __rt.battleHooks = false.
+  Object.defineProperty(rt, "battleHooks", { get: () => N.battleHooks(), set: (on) => { N.battleHooks(on !== false); } });
+  Object.defineProperty(g, "__pkrNoHook", { value: N.noHook });
+  Object.defineProperty(g, "__pkrNoAttr", { value: N.noAttr });
+  Object.defineProperty(g, "__pkrOfClass", { value: N.ofClass });
   // sortInSpeedOrder (gamefix.c "enemy move choice keeps the speed order"): within a move choice the
   // same list (the same objects in the same order) gets the same order: a copy of the one kept.
   Object.defineProperty(g, "__pkrSpeedOrder", { value: (list, fn) => {
@@ -333,7 +343,8 @@
     return order;
   } });
   // sortBySpeed (gamefix.c "speed order sorts with each speed once"): the same comparisons, with each
-  // Pokemon's speed computed once per sort (once per move choice inside one).
+  // Pokemon's speed computed once per sort (once per move choice inside one). Working out speeds only
+  // reads too, so the answers above are kept during a sort.
   Object.defineProperty(g, "__pkrSpeedSort", { value: (list, getPokemon) => {
     if (rt.aiMemo === false)
       return list.sort((a, b) => { const n = getPokemon(a[0]).getEffectiveStat(5); return getPokemon(b[0]).getEffectiveStat(5) - n; });
@@ -346,7 +357,25 @@
       else aiStats.speedsKept++;
       return v;
     };
-    return list.sort((a, b) => { const n = speed(a); return speed(b) - n; });
+    const sort = () => list.sort((a, b) => { const n = speed(a); return speed(b) - n; });
+    return aiMemo || list.length < 2 ? sort() : keeping(list.map((group) => getPokemon(group[0])), sort);
+  } });
+  // shufflePokemonList (gamefix.c "speed ties shuffled once per turn"): before a sort by speed the game
+  // shuffles the list with random numbers seeded from the wave's seed, the turn and the list's length
+  // (and puts its random numbers back): the same places swap each time, so they are worked out once.
+  const shuffles = new Map(); // seed offset -> where each place's Pokemon comes from
+  let shuffleSeed = null;
+  Object.defineProperty(g, "__pkrShuffle", { value: (list, offset, seed, shuffle) => {
+    if (rt.aiMemo === false || !seed) return shuffle(list, offset, seed);
+    if (seed !== shuffleSeed || shuffles.size > 50) { shuffles.clear(); shuffleSeed = seed; }
+    let from = shuffles.get(offset);
+    if (!from || from.length !== list.length) {
+      from = list.map((_, i) => i);
+      shuffle(from, offset, seed);
+      shuffles.set(offset, from);
+    }
+    const was = list.slice();
+    for (let i = 0; i < was.length; i++) list[i] = was[from[i]];
   } });
   // A starter select slot's icon (gamefix.c "starter icons kept, not remade"): the slot's old icon,
   // set as `scene.add.sprite(-2, 2, key).setScale(.5).setOrigin(0).setFrame(frame).setTint(0)` would

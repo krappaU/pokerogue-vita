@@ -791,7 +791,22 @@
     createComment(t) { return new Comment(t); }
     createDocumentFragment() { return new DocumentFragment(); }
     createEvent() { return new Event(""); }
-    getElementById(id) { return querySelectorAll(this, "#" + id, true)[0] || null; }
+    // (the game looks its touch controls up at every menu change: a plain walk, without the selector code)
+    getElementById(id) {
+      id = String(id);
+      const walk = (n) => {
+        const cs = n.childNodes;
+        for (let i = 0; i < cs.length; i++) {
+          const c = cs[i];
+          if (c.nodeType !== 1) continue;
+          if (c._attrs.id === id) return c;
+          const r = walk(c);
+          if (r) return r;
+        }
+        return null;
+      };
+      return id ? walk(this) : null;
+    }
     querySelector(s) { return querySelectorAll(this, s, true)[0] || null; }
     querySelectorAll(s) { return querySelectorAll(this, s, false); }
     getElementsByTagName(t) { return querySelectorAll(this, t, false); }

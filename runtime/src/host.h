@@ -227,6 +227,7 @@ void gl_texture_pools(size_t bytes[GL_POOLS], size_t largest_out[3]); // Vita: t
 void canvas_register(JSContext *ctx, JSValue native);    // canvas2d.c
 void fastpath_register(JSContext *ctx, JSValue native);  // fastpath.c
 void fastpath4_register(JSContext *ctx, JSValue native); // fastpath4.c
+void battle_register(JSContext *ctx, JSValue native); // battle.c
 void fastpath4_keep_text(char *out, size_t n, int frames); // for the [perf] line: containers reused since the last
 void audio_init(void);                                    // audio.c: decoder thread + output
 void audio_register(JSContext *ctx, JSValue native);      // audio.c: __native.audio*

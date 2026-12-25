@@ -523,6 +523,109 @@ async function run() {
     if (p.during <= f.during * 2) return "plain " + p.during + " calls, rewritten " + f.during;
     if (f.outside >= p.outside) return "outside a choice, rewritten " + f.outside + " calls, plain " + p.outside;
   });
+  await check("gamefix: ability hooks, move effects, items, shuffle and trainers' switches come out the same with the needless work skipped", async () => {
+    const fixed = await import("./assets/rules-Pk7rTstL.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/rules-Pk7rTstL.js")).text();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
+    const run = (mod) => {
+      const log = [];
+      let r = 7;
+      const rnd = (n) => (r = (r * 16807) % 2147483647) % n;
+      const seeded = (f, offset, seed) => { const keep = r; r = offset + seed.length; log.push("seeded"); f(); r = keep; };
+      const shuffle = (l) => { for (let i = l.length - 1; i > 0; i--) { const j = rnd(i + 1); [l[i], l[j]] = [l[j], l[i]]; } };
+      const queue = (n) => (...a) => log.push(n + " " + a.map((x) => x && x.name || x).join());
+      const v = { phaseManager: { queueAbilityDisplay: queue("show"), queueMessage: queue("say") }, executeWithSeedOffset: seeded, currentBattle: { turn: 3, turnCommands: {}, enemySwitchCounter: 0 }, waveSeed: "abc" };
+      const G = mod.make(v, v, shuffle);
+      // attributes by class name, as the game's: B extends A
+      class A { constructor(n) { this.n = n; this.showAbility = n & 1; } is(k) { const c = K[k]; return c ? this instanceof c : false; } getCondition() { return this.n % 3 ? null : (p) => p.hp > 5; } canApply() { return this.n !== 4; } getTriggerMessage(t, name) { return this.n & 1 ? name + this.n : null; } apply(...a) { log.push("apply " + this.n + " " + a.length); } }
+      class B extends A {} class C extends A {} class D extends A {}
+      const K = Object.freeze({ A, B, C, D });
+      class Owner { constructor(id, attrs) { this.id = id; this.name = "o" + id; this.attrs = attrs; this.asked = 0; } hasAttr(k) { this.asked++; const c = K[k]; return c ? this.attrs.some((x) => x instanceof c) : false; } getAttrs(k) { const c = K[k]; return c ? this.attrs.filter((x) => x instanceof c) : []; } }
+      class Mon {
+        constructor(name, a, p, hp) { Object.assign(this, { name, a, p, hp, waveData: { abilitiesApplied: new Set() }, summonData: { abilitiesApplied: new Set() }, trainerSlot: 1, scene: v }); }
+        getAbility() { if (this.name === "bad") throw new Error("no ability"); return this.a; } hasPassive() { return !!this.p; } getPassiveAbility() { return this.p || this.a; } canApplyAbility(e) { return (!e || this.hasPassive()) && this.hp > 0; }
+        getMoveQueue() { return []; } isTrapped() { return false; } hasAbility() { return false; } getOpponents() { return foes; } isActive() { log.push("active " + this.name); return this.hp > 0; }
+        getMatchupScore(o) { return (this.isActive() && o.isActive() && o.isActive() ? this.hp : 1) / o.hp; } getNextMove() { return "move of " + this.name; }
+      }
+      const abilities = [new Owner(1, []), new Owner(2, [new B(1), new C(2)]), new Owner(3, [new D(3)]), new Owner(4, [new A(4), new B(5)])];
+      const mons = [];
+      for (const a of abilities) for (const p of [null, ...abilities]) for (const hp of [0, 3, 9]) mons.push(new Mon("m" + mons.length, a, p, hp));
+      const foes = [mons[5], mons[20]];
+      const out = [];
+      const hooks = () => { for (const p of mons) for (const k of ["A", "B", "C", "D", "none"]) for (const passive of [undefined, true, false]) { const q = { pokemon: p, simulated: p.hp === 3 }, msgs = []; if (passive !== undefined) q.passive = passive; G.applyAbAttrs(k, q, msgs); out.push(msgs.length, q.passive); } };
+      hooks(); hooks();
+      abilities[0].attrs.push(new C(7)); abilities[2].attrs = [new B(8)]; hooks(); // other attributes than before
+      for (const [f, what] of [[() => G.applyAbAttrs("A", { pokemon: new Mon("bad", abilities[0], null, 1) }), "throws"], [() => G.applyAbAttrs("A", {}), "nobody"], [() => G.applyAbAttrs("A", { pokemon: null }), "null"]])
+        try { f(); out.push(what + " fine"); } catch (e) { out.push(what + " " + e.message); }
+      for (const m of abilities) for (const k of ["A", "B", "C", "D", "none"]) G.applyMoveAttrs(k, foes[0], foes[1], m, "x", "y");
+      const asked = abilities.reduce((s, a) => s + a.asked, 0);
+      // items: per class, holes, more than fit a small list, a class with a test of its own
+      class Item { constructor(n) { this.n = n; } shouldApply(x) { log.push("should " + this.n + x); return this.n % 4 !== 0; } apply() { log.push("item " + this.n); return this.n % 3 === 0; } }
+      class Berry extends Item {} class Odd { static [Symbol.hasInstance](x) { return x.n % 5 === 0; } }
+      const it = new G.Items();
+      const items = () => { for (const c of [Item, Berry, Odd, Map]) for (const side of [undefined, true, false]) { out.push(it.applyModifiers(c, side, "z").map((x) => x.n).join()); const o = it.applyModifier(c, side, "z"); out.push(o && o.n); } };
+      items();
+      for (let i = 0; i < 90; i++) it.modifiers.push(i % 7 ? new Item(i) : new Berry(i));
+      it.enemyModifiers.push(new Berry(3), new Item(6)); items();
+      // the shuffle: per turn and length, the random numbers left as they were
+      const orders = (l) => { G.shufflePokemonList(l); return l.join(""); };
+      for (let turn = 3; turn < 6; turn++) { v.currentBattle.turn = turn; for (let k = 0; k < 2; k++) out.push(orders(["a", "b", "c", "d"]), orders(["d", "c", "b", "a"]), orders(["x", "y"]), orders([]), rnd(1000)); }
+      v.waveSeed = "abcd"; out.push(orders(["a", "b", "c", "d"]));
+      // the trainer's switch
+      const bench = [mons[2], mons[8], mons[11]];
+      v.getEnemyField = () => [mons[14], mons[17]];
+      for (const sure of [0.01, 99]) for (const i of [0, 1]) {
+        v.currentBattle.trainer = { config: { isBoss: false }, getPartyMemberMatchupScores: (slot, x) => bench.map((p, j) => [j, sure * foes.reduce((s, f) => s + p.getMatchupScore(f), slot + x)]), getSortedPartyMemberMatchupScores: (y) => y.slice().sort((a, b) => b[1] - a[1]), getNextSummonIndex: (s, y) => y[0][0] };
+        new G.EnemyCommandPhase(i).start(); out.push(JSON.stringify(v.currentBattle));
+      }
+      const active = log.filter((l) => l.startsWith("active")).length, seeds = log.filter((l) => l === "seeded").length;
+      return { out: out.join("|"), log: log.filter((l) => !l.startsWith("active") && l !== "seeded").join("|"), asked, active, seeds, isActive: Object.getOwnPropertyDescriptor(Mon.prototype, "isActive").value.name };
+    };
+    const f = run(fixed), p = run(plain);
+    eq(f.out, p.out, "results");
+    eq(f.log, p.log, "what was applied");
+    eq(f.isActive, "isActive", "methods put back");
+    if (!(f.asked < p.asked || f.asked <= 60)) return "hooks looked up " + f.asked + " times";
+    if (f.active * 2 >= p.active || f.seeds * 2 >= p.seeds) return "not rewritten: " + [f.active, p.active, f.seeds, p.seeds];
+  });
+  await check("a move choice's kept answers: per arguments and options, copies of lists, none that drew random numbers", () => {
+    let calls = 0;
+    const rnd = { c: 1, s0: 0.5, s1: 0.25, s2: 0.125 }, battle = { battleSeedState: "a" };
+    class P { v(...a) { calls++; return a.length; } l() { calls++; return [1, this]; } luck() { calls++; rnd.s0 += 1; return calls; } seed() { calls++; battle.battleSeedState += "b"; return calls; } bad() { calls++; throw new Error("bad"); } }
+    const keep = (n, list) => N.choiceKeep(P.prototype, n, list);
+    if (![["v"], ["l", true], ["luck"], ["seed"], ["bad"]].every(([n, l]) => keep(n, !!l)) || keep("missing")) return "choiceKeep";
+    const a = new P(), b = new P(), own = P.prototype.v, x = {};
+    if (!N.choiceBegin(battle, rnd) || N.choiceBegin(battle, rnd)) return "choiceBegin";
+    const n = (f) => { const c = calls; f(); return calls - c; };
+    const got = {
+      again: n(() => { a.v(); a.v(); a.v(1); a.v(1); a.v(1.5); a.v(1.5); a.v(undefined); a.v(null); a.v(false); a.v(0); a.v(x); a.v(x); b.v(); b.v(); }),
+      options: n(() => { a.v(1, { o: x, y: 1 }); a.v(1, { o: x, y: 1 }); a.v(1, { o: x, y: 2 }); a.v(1, { y: 1, o: x }); a.v(1, { o: {}, y: 1 }); a.v(1, { o: x }); a.v(1, {}); a.v(1, {}); }),
+      lists: n(() => { const l = a.l(); l.push(3); eq(a.l().length, 2, "a copy"); if (a.l() === a.l() || a.l()[1] !== a) throw new Error("list"); }),
+      luck: n(() => { a.luck(); a.luck(); a.seed(); a.seed(); }),
+      bad: n(() => { for (let i = 0; i < 2; i++) try { a.bad(); } catch (e) { if (e.message !== "bad") throw e; } }),
+      many: n(() => { for (let k = 0; k < 2; k++) for (let i = 0; i < 1500; i++) a.v("s", i); }) > 1500, // more than are kept: worked out again
+    };
+    N.choiceEnd();
+    if (P.prototype.v !== own) return "not put back";
+    got.after = n(() => { a.v(); a.v(); });
+    eq(got, { again: 9, options: 6, lists: 1, luck: 4, bad: 2, many: true, after: 2 }, "calls");
+  });
+  await check("instanceof: classes, parents, bound functions, proxies, and Symbol.hasInstance wherever it appears", () => {
+    class A {} class B extends A {} function F() {} function NoProto() {} NoProto.prototype = 3;
+    const through = (t, log) => new Proxy(t, { get: (o, k) => { log.push(String(k)); return o[k]; }, getPrototypeOf: (o) => { log.push("proto"); return Object.getPrototypeOf(o); } });
+    const log = [], b = new B(), bound = A.bind(null);
+    const tell = (f) => { try { return f(); } catch (e) { return e.name; } };
+    const all = () => [b instanceof A, b instanceof B, new A() instanceof B, b instanceof F, 1 instanceof A, null instanceof A, B instanceof Function, b instanceof bound, Object.create(null) instanceof Object,
+      tell(() => b instanceof NoProto), tell(() => 1 instanceof NoProto), tell(() => b instanceof {}), tell(() => b instanceof (() => 1)), b instanceof through(A, log), through(b, log) instanceof A, Object.create(through(b, log)) instanceof F];
+    const want = [true, true, false, false, false, false, true, true, false, "TypeError", false, "TypeError", "TypeError", true, true, false];
+    eq(all(), want, "plain");
+    if (!log.includes("Symbol(Symbol.hasInstance)") || !log.includes("proto")) return "proxies not asked";
+    class Even { static [Symbol.hasInstance](n) { return n % 2 === 0; } }
+    eq([2 instanceof Even, 3 instanceof Even, 4 instanceof class extends Even {}], [true, false, true], "own test");
+    eq(all(), want, "plain, with a class of its own test about");
+    Object.defineProperty(A, Symbol.hasInstance, { value: () => true, configurable: true });
+    eq([1 instanceof A, 1 instanceof B, 1 instanceof F], [true, true, false], "defined later");
+  });
   await check("gamefix: unused move animations dropped and loaded again, the rest kept", async () => {
     const fixed = await import("./assets/anims-Pk7rTstC.js"); // a chunk: src/gamefix.c rewrites it
     await fixed.initMoveAnim(1);
