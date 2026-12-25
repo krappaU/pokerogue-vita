@@ -76,6 +76,9 @@ logs of runtime 0.5x to 1.1.6 (Oct-Nov 2026). The runtime's code (krappaU/pokero
 - `[perf] F fps | JS per frame: avg, p50, p95, max | ... | N calls/frame | GPU ... | wave W, t=T s`
   every 10 s. p50 is the useful number. Battles: ~22-38 ms typical; busy double battles with weather
   40-50 ms (it follows draw calls); menus/title ~8 ms. A window with p50 >= 45 ms is "slow".
+  From 1.4.4, `reused Q quads in C containers/frame (N changed, K KB)`: parts of the screen drawn from
+  last time's result (src/fastpath4.c). A still battle menu: ~125 quads in ~6 containers. Missing or
+  near 0 in a battle: it isn't working, or `keepdraw=0`. Many changed: animated screens; harmless.
 - `[perf] slow frame: N ms of JS` (> 1 s): normal at start-up, title load (~9 s), session load, and
   behind loading screens; worth a look elsewhere (the next `[stuck]` stack says what ran).
 - `[stuck] T s into <phase>: stack`: a frame running long; the stack is the game's/runtime's code.

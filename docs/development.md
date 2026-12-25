@@ -291,7 +291,7 @@ without a copy.
   build. Remove the line to play again. Since 0.89 it is also a mode of the start screen
   ("Shader benchmark", shown when the build carries `bench/`), next to online and offline.
 - Start screen of debug builds (dev and profiling builds, the desktop; 0.89): below the modes,
-  toggles for config.txt's on/off options (gamefix, shaderfix, precompile, sample, hud,
+  toggles for config.txt's on/off options (gamefix, shaderfix, precompile, keepdraw, sample, hud,
   gpuprofile, plainshaders, nettrace). D-pad (left/right between the two columns) and cross, or
   touch; a switch is written to config.txt at once (other lines are kept) and applies to the run
   that starts next, since all of them are read after the start screen. Player builds show only

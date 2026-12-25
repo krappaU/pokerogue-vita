@@ -58,6 +58,26 @@ async function run() {
     eq(app.classList.contains("b"), true, "classList");
     eq(document.title, "runtime smoke test", "title");
   });
+  // patches/quickjs-0008: a getter that only returns a field is read without a call, whatever changes later.
+  await check("engine: simple getters", () => {
+    class A { constructor() { this._x = 1; this.a = { b: 5 }; } get x() { return this._x; } get b() { return this.a.b; } }
+    class B extends A {}
+    const read = (o) => { let v; for (let i = 0; i < 5; i++) v = [o.x, o.b]; return JSON.stringify(v); };
+    const o = new B();
+    eq(read(o), "[1,5]");
+    o._x = 2; o.a = { get b() { return 7; } };
+    eq(read(o), "[2,7]", "a getter on the way");
+    Object.defineProperty(o, "_x", { get() { return this.a.b + 1; } });
+    eq(read(o), "[8,7]", "the field an accessor");
+    Object.defineProperty(B.prototype, "x", { get() { return this.zz; }, configurable: true });
+    eq(read(o), "[null,7]", "another getter");
+    delete B.prototype.x; o.a = null;
+    let msg = "";
+    try { o.b; } catch (e) { msg = e.constructor.name; }
+    eq(msg, "TypeError", "through null");
+    eq(Reflect.get(A.prototype, "x", { _x: 9 }), 9, "another receiver");
+    eq(new Proxy(new A(), { get: (t, k, r) => (k === "_x" ? 4 : Reflect.get(t, k, r)) }).x, 4, "a proxy");
+  });
   await check("dom: createElement, innerHTML, events", () => {
     const div = document.createElement("div");
     div.innerHTML = "<p id='p1'>one</p><p>two</p>";

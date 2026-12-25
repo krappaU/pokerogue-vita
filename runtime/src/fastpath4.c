@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "host.h"
@@ -19,11 +20,13 @@ static const char *const u_names[U_COUNT] = {
     "glUniforms", "entries", "value", "length", "location", "type", "size", "isMatrix", "set", "setV",
 };
 static JSAtom UA[U_COUNT];
+static JSPkrTable *TU; // where those are in each object layout (patches/quickjs-0009)
 static bool u_ready;
 
 static void u_setup(JSContext *ctx) {
     if (u_ready) return;
     for (int i = 0; i < U_COUNT; i++) UA[i] = JS_NewAtom(ctx, u_names[i]);
+    if (!TU && !(TU = JS_PkrNewTable(ctx, UA, U_COUNT))) return;
     u_ready = true;
 }
 
@@ -45,20 +48,13 @@ static bool is_different(JSContext *ctx, JSValueConst a, JSValueConst b) {
     return !(nan_or_undef(a) && nan_or_undef(b));
 }
 // A Float32Array's or Int32Array's elements (kind 1 / 2), else NULL (kind 0).
-static void *typed(JSContext *ctx, JSValueConst v, int *kind, uint32_t *len) {
+static void *typed(JSValueConst v, int *kind, uint32_t *len) {
     *kind = 0;
-    if (!JS_IsObject(v)) return NULL;
-    int t = JS_GetTypedArrayType(v);
-    if (t != JS_TYPED_ARRAY_FLOAT32 && t != JS_TYPED_ARRAY_INT32) return NULL;
-    size_t off, blen, bpe, size;
-    JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &blen, &bpe);
-    if (JS_IsException(ab)) { JS_FreeValue(ctx, JS_GetException(ctx)); return NULL; }
-    uint8_t *p = JS_GetArrayBuffer(ctx, &size, ab);
-    JS_FreeValue(ctx, ab); // the typed array keeps its buffer alive
-    if (!p) return NULL;
+    int t;
+    void *p = JS_PkrTypedArray(v, &t, len);
+    if (!p || (t != JS_TYPED_ARRAY_FLOAT32 && t != JS_TYPED_ARRAY_INT32)) return NULL;
     *kind = t == JS_TYPED_ARRAY_FLOAT32 ? 1 : 2;
-    *len = (uint32_t)(blen / bpe);
-    return p + off;
+    return p;
 }
 
 static int call_setter(JSContext *ctx, JSValueConst fn, JSValueConst gl, int argc, JSValueConst *argv) {
@@ -85,20 +81,20 @@ static int process_request(JSContext *ctx, JSValueConst pw, JSValueConst glu, JS
     JSValue uv = JS_UNDEFINED, len = JS_UNDEFINED, loc = JS_UNDEFINED, type = JS_UNDEFINED, size = JS_UNDEFINED;
     JSValue setter = JS_UNDEFINED, ismat = JS_UNDEFINED, fn = JS_UNDEFINED, comps[4] = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED};
     if (!JS_ToBool(ctx, uniform)) { rc = 0; goto done; }
-    uv = JS_GetProperty(ctx, uniform, UA[U_value]);
+    uv = JS_PkrGet(ctx, TU, uniform, U_value);
     if (JS_IsException(uv)) goto done;
-    len = JS_GetProperty(ctx, uv, UA[U_length]);
+    len = JS_PkrGet(ctx, TU, uv, U_length);
     if (JS_IsException(len)) goto done;
     bool array_case = JS_ToBool(ctx, len);
     if (array_case) {
         bool different = false;
         int kind;
         uint32_t n;
-        void *p = typed(ctx, uv, &kind, &n);
+        void *p = typed(uv, &kind, &n);
         if (p) {
             int vkind;
             uint32_t vn;
-            void *vp = typed(ctx, value, &vkind, &vn);
+            void *vp = typed(value, &vkind, &vn);
             for (uint32_t i = 0; i < n; i++) {
                 double a = kind == 1 ? ((float *)p)[i] : ((int32_t *)p)[i];
                 JSValue b;
@@ -144,37 +140,37 @@ static int process_request(JSContext *ctx, JSValueConst pw, JSValueConst glu, JS
         if (!is_different(ctx, uv, value)) { rc = 0; goto done; }
         JS_FreeValue(ctx, uv);
         uv = JS_DupValue(ctx, value);
-        if (JS_SetProperty(ctx, uniform, UA[U_value], JS_DupValue(ctx, value)) < 0) goto done;
+        if (JS_PkrSet(ctx, TU, uniform, U_value, JS_DupValue(ctx, value)) < 0) goto done;
     }
-    loc = JS_GetProperty(ctx, uniform, UA[U_location]);
-    type = JS_GetProperty(ctx, uniform, UA[U_type]);
-    size = JS_GetProperty(ctx, uniform, UA[U_size]);
+    loc = JS_PkrGet(ctx, TU, uniform, U_location);
+    type = JS_PkrGet(ctx, TU, uniform, U_type);
+    size = JS_PkrGet(ctx, TU, uniform, U_size);
     if (JS_IsException(loc) || JS_IsException(type) || JS_IsException(size)) goto done;
     JSAtom ta = JS_ValueToAtom(ctx, type);
     if (ta == JS_ATOM_NULL) goto done;
     setter = JS_GetProperty(ctx, constants, ta); // renderer.shaderSetters.constants[type]
     JS_FreeAtom(ctx, ta);
     if (JS_IsException(setter)) goto done;
-    ismat = JS_GetProperty(ctx, setter, UA[U_isMatrix]);
+    ismat = JS_PkrGet(ctx, TU, setter, U_isMatrix);
     if (JS_IsException(ismat)) goto done;
     double sz;
     if (JS_ToBool(ctx, ismat)) {
-        fn = JS_GetProperty(ctx, setter, UA[U_set]);
+        fn = JS_PkrGet(ctx, TU, setter, U_set);
         JSValueConst args[3] = {loc, JS_FALSE, uv};
         rc = JS_IsException(fn) ? -1 : call_setter(ctx, fn, gl, 3, args);
     } else if (is_num(size, &sz) ? sz > 1 : 0) {
-        fn = JS_GetProperty(ctx, setter, UA[U_setV]);
+        fn = JS_PkrGet(ctx, TU, setter, U_setV);
         JSValueConst args[2] = {loc, uv};
         rc = JS_IsException(fn) ? -1 : call_setter(ctx, fn, gl, 2, args);
     } else {
-        JSValue ssz = JS_GetProperty(ctx, setter, UA[U_size]);
+        JSValue ssz = JS_PkrGet(ctx, TU, setter, U_size);
         if (JS_IsException(ssz)) goto done;
         double s = 0;
         int known = is_num(ssz, &s);
         JS_FreeValue(ctx, ssz);
         int k = known && (s == 1 || s == 2 || s == 3 || s == 4) ? (int)s : 0;
         if (!k) { rc = 0; goto done; } // the switch has no case for it
-        fn = JS_GetProperty(ctx, setter, UA[U_set]);
+        fn = JS_PkrGet(ctx, TU, setter, U_set);
         if (JS_IsException(fn)) goto done;
         JSValueConst args[5];
         args[0] = loc;
@@ -210,18 +206,18 @@ static JSValue js_p4_bind_uniforms(JSContext *ctx, JSValueConst this_val, int ar
     if (argc < 4) return JS_ThrowTypeError(ctx, "p4BindUniforms: 4 arguments");
     u_setup(ctx);
     JSValueConst pw = argv[0], map = argv[1], gl = argv[2], constants = argv[3];
-    JSValue sz = JS_GetProperty(ctx, map, UA[U_size]);
+    JSValue sz = JS_PkrGet(ctx, TU, map, U_size);
     if (JS_IsException(sz)) return JS_EXCEPTION;
     double size;
     int bad = JS_ToFloat64(ctx, &size, sz); // uniformRequests.size > 0
     JS_FreeValue(ctx, sz);
     if (bad) return JS_EXCEPTION;
     if (!(size > 0)) return JS_UNDEFINED;
-    JSValue req = JS_GetProperty(ctx, map, UA[U_entries]);
+    JSValue req = JS_PkrGet(ctx, TU, map, U_entries);
     if (JS_IsException(req)) return JS_EXCEPTION;
-    JSValue gu = JS_GetProperty(ctx, pw, UA[U_glUniforms]);
+    JSValue gu = JS_PkrGet(ctx, TU, pw, U_glUniforms);
     if (JS_IsException(gu)) { JS_FreeValue(ctx, req); return JS_EXCEPTION; }
-    JSValue glu = JS_GetProperty(ctx, gu, UA[U_entries]);
+    JSValue glu = JS_PkrGet(ctx, TU, gu, U_entries);
     JS_FreeValue(ctx, gu);
     if (JS_IsException(glu)) { JS_FreeValue(ctx, req); return JS_EXCEPTION; }
     JSPropertyEnum *tab;
@@ -242,8 +238,8 @@ static JSValue js_p4_bind_uniforms(JSContext *ctx, JSValueConst this_val, int ar
     JS_FreeValue(ctx, glu);
     JS_FreeValue(ctx, req);
     if (rc) return JS_EXCEPTION;
-    if (JS_SetProperty(ctx, map, UA[U_entries], JS_NewObject(ctx)) < 0) return JS_EXCEPTION;
-    if (JS_SetProperty(ctx, map, UA[U_size], JS_NewInt32(ctx, 0)) < 0) return JS_EXCEPTION;
+    if (JS_PkrSet(ctx, TU, map, U_entries, JS_NewObject(ctx)) < 0) return JS_EXCEPTION;
+    if (JS_PkrSet(ctx, TU, map, U_size, JS_NewInt32(ctx, 0)) < 0) return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
 
@@ -304,7 +300,8 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha) X(vertices) X(vx) X(vy) X(u) X(v) X(tint) \
     X(BatchHandler) X(_text) X(getTextBounds) X(characters) X(glyph) X(code) X(i) X(w) X(h) X(dropShadowX) \
     X(dropShadowY) X(dropShadowColor) X(dropShadowAlpha) X(charColors) X(tintEffect) X(tintTL) X(tintTR) \
-    X(tintBL) X(tintBR) X(_pkrTextDirty) X(_pkrTrim)
+    X(tintBL) X(tintBR) X(_pkrTextDirty) X(_pkrTrim) X(_dirty) X(_bounds) X(_pkrMeasureDirty) X(_pkr_width) X(_pkr_height) \
+    X(_pkr__displayOriginX) X(_pkr__displayOriginY)
 
 enum {
 #define X(n) A_##n,
@@ -318,18 +315,19 @@ static const char *const a_names[A_COUNT] = {
 #undef X
 };
 static JSAtom AT[A_COUNT];
+static JSPkrTable *TA;
 
 // Phaser's functions the fast paths stand in for, or check for (js/fastpath4.js renderSetup).
 enum {
     F_runJS, F_setRenderOptions, F_batch, F_updateRenderOptions, F_batchTextures, F_texRun, F_trRun,
     F_runBegin, F_runEnd, F_willRender, F_willRound, F_getViewMatrix, F_addToRenderList, F_spriteRender,
-    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_btJS, F_textLazy, F_textDraw,
+    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_btJS, F_textLazy, F_textDraw, F_getTextBounds,
     F_COUNT
 };
 static const char *const f_names[F_COUNT] = {
     "runJS", "setRenderOptions", "batch", "updateRenderOptions", "batchTextures", "texRun", "trRun",
     "runBegin", "runEnd", "willRender", "willRound", "getViewMatrix", "addToRenderList", "spriteRender",
-    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS", "btJS", "textLazy", "textDraw",
+    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS", "btJS", "textLazy", "textDraw", "getTextBounds",
 };
 static JSValue FN[F_COUNT];
 static JSValue run_fn; // the native SubmitterQuad.run
@@ -371,7 +369,7 @@ static double to_num(JSContext *ctx, JSValueConst v) {
 }
 // o[atom] as a number (ToNumber). -1 on an exception.
 static int gnum(JSContext *ctx, JSValueConst o, int a, double *out) {
-    JSValue v = JS_GetProperty(ctx, o, AT[a]);
+    JSValue v = JS_PkrGet(ctx, TA, o, a);
     if (JS_IsException(v)) return -1;
     double d;
     if (is_num(v, &d)) { *out = d; return 0; }
@@ -380,7 +378,7 @@ static int gnum(JSContext *ctx, JSValueConst o, int a, double *out) {
     return r ? -1 : 0;
 }
 static int gbool(JSContext *ctx, JSValueConst o, int a, bool *out) {
-    JSValue v = JS_GetProperty(ctx, o, AT[a]);
+    JSValue v = JS_PkrGet(ctx, TA, o, a);
     if (JS_IsException(v)) return -1;
     int r = JS_ToBool(ctx, v);
     JS_FreeValue(ctx, v);
@@ -388,12 +386,17 @@ static int gbool(JSContext *ctx, JSValueConst o, int a, bool *out) {
     *out = r;
     return 0;
 }
-static int sset(JSContext *ctx, JSValueConst o, int a, JSValue v) { return JS_SetProperty(ctx, o, AT[a], v) < 0 ? -1 : 0; }
+static int sset(JSContext *ctx, JSValueConst o, int a, JSValue v) { return JS_PkrSet(ctx, TA, o, a, v) < 0 ? -1 : 0; }
 static int snum(JSContext *ctx, JSValueConst o, int a, double d) { return sset(ctx, o, a, JS_NewFloat64(ctx, d)); }
+// JS_Call of a function that may read or do anything: a container drawn with one isn't kept (see "Containers kept").
+static JSValue js_call(JSContext *ctx, JSValueConst f, JSValueConst self, int argc, JSValueConst *argv) {
+    JS_PkrRecFail(ctx);
+    return JS_Call(ctx, f, self, argc, argv);
+}
 static JSValue call_m(JSContext *ctx, JSValueConst o, int a, int argc, JSValueConst *argv) {
-    JSValue f = JS_GetProperty(ctx, o, AT[a]);
+    JSValue f = JS_PkrGet(ctx, TA, o, a);
     if (JS_IsException(f)) return f;
-    JSValue r = JS_Call(ctx, f, o, argc, argv);
+    JSValue r = js_call(ctx, f, o, argc, argv);
     JS_FreeValue(ctx, f);
     return r;
 }
@@ -407,11 +410,11 @@ static int call_v(JSContext *ctx, JSValueConst o, int a, int argc, JSValueConst 
 static float *f32n(JSContext *ctx, JSValueConst arr, uint32_t n) {
     int kind;
     uint32_t len;
-    float *p = typed(ctx, arr, &kind, &len);
+    float *p = typed(arr, &kind, &len);
     return p && kind == 1 && len >= n ? p : NULL;
 }
 static float *mat_of(JSContext *ctx, JSValueConst tm) {
-    JSValue m = JS_GetProperty(ctx, tm, AT[A_matrix]);
+    JSValue m = JS_PkrGet(ctx, TA, tm, A_matrix);
     if (JS_IsException(m)) { JS_FreeValue(ctx, JS_GetException(ctx)); return NULL; }
     float *p = f32n(ctx, m, 6);
     JS_FreeValue(ctx, m); // the TransformMatrix keeps its array
@@ -462,11 +465,11 @@ static double clamp01(double v) {
 
 // Camera.getViewMatrix(forceComposite) (Phaser's own if a camera has another).
 static JSValue view_matrix(JSContext *ctx, JSValueConst camera, bool force) {
-    JSValue f = JS_GetProperty(ctx, camera, AT[A_getViewMatrix]);
+    JSValue f = JS_PkrGet(ctx, TA, camera, A_getViewMatrix);
     if (JS_IsException(f)) return f;
     if (!same_fn(f, FN[F_getViewMatrix])) {
         JSValue arg = JS_NewBool(ctx, force);
-        JSValue r = JS_Call(ctx, f, camera, 1, &arg);
+        JSValue r = js_call(ctx, f, camera, 1, &arg);
         JS_FreeValue(ctx, f);
         return r;
     }
@@ -474,10 +477,10 @@ static JSValue view_matrix(JSContext *ctx, JSValueConst camera, bool force) {
     bool comp = force;
     if (!comp && gbool(ctx, camera, A_forceComposite, &comp)) return JS_EXCEPTION;
     if (!comp) {
-        JSValue fl = JS_GetProperty(ctx, camera, AT[A_filters]);
+        JSValue fl = JS_PkrGet(ctx, TA, camera, A_filters);
         if (JS_IsException(fl)) return fl;
         for (int k = 0; k < 2 && !comp; k++) {
-            JSValue l = JS_GetProperty(ctx, fl, AT[k ? A_internal : A_external]);
+            JSValue l = JS_PkrGet(ctx, TA, fl, k ? A_internal : A_external);
             if (JS_IsException(l)) { JS_FreeValue(ctx, fl); return l; }
             double n;
             int r = gnum(ctx, l, A_length, &n);
@@ -487,16 +490,16 @@ static JSValue view_matrix(JSContext *ctx, JSValueConst camera, bool force) {
         }
         JS_FreeValue(ctx, fl);
     }
-    return JS_GetProperty(ctx, camera, AT[comp ? A_matrix : A_matrixCombined]);
+    return JS_PkrGet(ctx, TA, camera, comp ? A_matrix : A_matrixCombined);
 }
 
 // GameObject.willRoundVertices(camera, onlyTranslated); Phaser's own if overridden. 0/1, -1.
 static int will_round(JSContext *ctx, JSValueConst go, JSValueConst camera, bool only_translated) {
-    JSValue f = JS_GetProperty(ctx, go, AT[A_willRoundVertices]);
+    JSValue f = JS_PkrGet(ctx, TA, go, A_willRoundVertices);
     if (JS_IsException(f)) return -1;
     if (!same_fn(f, FN[F_willRound])) {
         JSValueConst args[2] = {camera, JS_NewBool(ctx, only_translated)};
-        JSValue r = JS_Call(ctx, f, go, 2, args);
+        JSValue r = js_call(ctx, f, go, 2, args);
         JS_FreeValue(ctx, f);
         if (JS_IsException(r)) return -1;
         int b = JS_ToBool(ctx, r);
@@ -504,7 +507,7 @@ static int will_round(JSContext *ctx, JSValueConst go, JSValueConst camera, bool
         return b;
     }
     JS_FreeValue(ctx, f);
-    JSValue m = JS_GetProperty(ctx, go, AT[A_vertexRoundMode]);
+    JSValue m = JS_PkrGet(ctx, TA, go, A_vertexRoundMode);
     if (JS_IsException(m)) return -1;
     int res = 0;
     if (JS_IsString(m)) {
@@ -525,12 +528,12 @@ typedef struct {
     bool on;                // inside a container that passes them
 } mul_t;
 
-// The node in go.customRenderNodes[role] || go.defaultRenderNodes[role].
-static JSValue role_node(JSContext *ctx, JSValueConst go, JSAtom role) {
+// The node in go.customRenderNodes[role] || go.defaultRenderNodes[role]; the role is atom role, or a_names[a].
+static JSValue role_node(JSContext *ctx, JSValueConst go, int a, JSAtom role) {
     for (int k = 0; k < 2; k++) {
-        JSValue nodes = JS_GetProperty(ctx, go, AT[k ? A_defaultRenderNodes : A_customRenderNodes]);
+        JSValue nodes = JS_PkrGet(ctx, TA, go, k ? A_defaultRenderNodes : A_customRenderNodes);
         if (JS_IsException(nodes)) return nodes;
-        JSValue n = JS_GetProperty(ctx, nodes, role);
+        JSValue n = role ? (JS_PkrRecFail(ctx), JS_GetProperty(ctx, nodes, role)) : JS_PkrGet(ctx, TA, nodes, a);
         JS_FreeValue(ctx, nodes);
         if (JS_IsException(n) || JS_ToBool(ctx, n) || k) return n;
         JS_FreeValue(ctx, n);
@@ -539,7 +542,7 @@ static JSValue role_node(JSContext *ctx, JSValueConst go, JSAtom role) {
 }
 
 static bool default_hooks(JSContext *ctx, JSValueConst node) {
-    JSValue b = JS_GetProperty(ctx, node, AT[A_onRunBegin]), e = JS_GetProperty(ctx, node, AT[A_onRunEnd]);
+    JSValue b = JS_PkrGet(ctx, TA, node, A_onRunBegin), e = JS_PkrGet(ctx, TA, node, A_onRunEnd);
     bool ok = same_fn(b, FN[F_runBegin]) && same_fn(e, FN[F_runEnd]);
     JS_FreeValue(ctx, b);
     JS_FreeValue(ctx, e);
@@ -551,24 +554,24 @@ static int render_options(JSContext *ctx, JSValueConst sub, JSValueConst go, JSV
     bool lit;
     if (gbool(ctx, go, A_lighting, &lit)) return -1;
     if (lit) return 1;
-    JSValue base = JS_GetProperty(ctx, go, AT[A_displayTexture]);
+    JSValue base = JS_PkrGet(ctx, TA, go, A_displayTexture);
     if (JS_IsException(base)) return -1;
     if (!JS_ToBool(ctx, base)) {
         JS_FreeValue(ctx, base);
-        base = JS_GetProperty(ctx, go, AT[A_texture]);
+        base = JS_PkrGet(ctx, TA, go, A_texture);
         if (JS_IsException(base)) return -1;
         if (!JS_ToBool(ctx, base)) { JS_FreeValue(ctx, base); return 1; } // a tileset: Phaser's
     }
     (void)sub;
     int rc = -1;
-    JSValue spa = JS_GetProperty(ctx, base, AT[A_smoothPixelArt]);
+    JSValue spa = JS_PkrGet(ctx, TA, base, A_smoothPixelArt);
     if (JS_IsException(spa)) goto out;
     if (JS_IsNull(spa)) {
-        JSValue scene = JS_GetProperty(ctx, go, AT[A_scene]), sys = JS_UNDEFINED, game = JS_UNDEFINED, cfg = JS_UNDEFINED;
-        if (!JS_IsException(scene)) sys = JS_GetProperty(ctx, scene, AT[A_sys]);
-        if (!JS_IsException(sys)) game = JS_GetProperty(ctx, sys, AT[A_game]);
-        if (!JS_IsException(game)) cfg = JS_GetProperty(ctx, game, AT[A_config]);
-        if (!JS_IsException(cfg)) spa = JS_GetProperty(ctx, cfg, AT[A_smoothPixelArt]);
+        JSValue scene = JS_PkrGet(ctx, TA, go, A_scene), sys = JS_UNDEFINED, game = JS_UNDEFINED, cfg = JS_UNDEFINED;
+        if (!JS_IsException(scene)) sys = JS_PkrGet(ctx, TA, scene, A_sys);
+        if (!JS_IsException(sys)) game = JS_PkrGet(ctx, TA, sys, A_game);
+        if (!JS_IsException(game)) cfg = JS_PkrGet(ctx, TA, game, A_config);
+        if (!JS_IsException(cfg)) spa = JS_PkrGet(ctx, TA, cfg, A_smoothPixelArt);
         else spa = JS_EXCEPTION;
         JS_FreeValue(ctx, scene); JS_FreeValue(ctx, sys); JS_FreeValue(ctx, game); JS_FreeValue(ctx, cfg);
         if (JS_IsException(spa)) goto out;
@@ -585,11 +588,11 @@ static int update_render_options(JSContext *ctx, JSValueConst bh, JSValueConst r
     bool lit;
     if (gbool(ctx, ro, A_lighting, &lit)) return -1;
     if (lit) return 1;
-    JSValue nw = JS_GetProperty(ctx, bh, AT[A_nextRenderOptions]), old = JS_GetProperty(ctx, bh, AT[A_renderOptions]);
+    JSValue nw = JS_PkrGet(ctx, TA, bh, A_nextRenderOptions), old = JS_PkrGet(ctx, TA, bh, A_renderOptions);
     int rc = -1;
     bool changed = false;
     if (JS_IsException(nw) || JS_IsException(old)) goto out;
-    JSValue as = JS_GetProperty(ctx, ro, AT[A_alphaStrategy]), oas = JS_GetProperty(ctx, old, AT[A_alphaStrategy]);
+    JSValue as = JS_PkrGet(ctx, TA, ro, A_alphaStrategy), oas = JS_PkrGet(ctx, TA, old, A_alphaStrategy);
     bool diff = !JS_IsStrictEqual(ctx, as, oas);
     JS_FreeValue(ctx, oas);
     if (diff) { changed = true; if (sset(ctx, nw, A_alphaStrategy, as)) goto out; } else JS_FreeValue(ctx, as);
@@ -600,20 +603,20 @@ static int update_render_options(JSContext *ctx, JSValueConst bh, JSValueConst r
         {A_selfShadowPenumbra, JS_NewInt32(ctx, 0)},
     };
     for (int k = 0; k < 4; k++) {
-        JSValue o = JS_GetProperty(ctx, old, AT[cmp[k].a]);
+        JSValue o = JS_PkrGet(ctx, TA, old, cmp[k].a);
         if (JS_IsException(o)) goto out;
         bool d = !JS_IsStrictEqual(ctx, cmp[k].v, o);
         JS_FreeValue(ctx, o);
         if (d) { changed = true; if (sset(ctx, nw, cmp[k].a, cmp[k].v)) goto out; }
     }
-    JSValue o = JS_GetProperty(ctx, old, AT[A_selfShadowThreshold]);
+    JSValue o = JS_PkrGet(ctx, TA, old, A_selfShadowThreshold);
     if (JS_IsException(o)) goto out;
     bool d = !JS_IsStrictEqual(ctx, JS_NewInt32(ctx, 0), o);
     JS_FreeValue(ctx, o);
     if (d) { changed = true; if (sset(ctx, nw, A_selfShadowThreshold, JS_NewInt32(ctx, 0))) goto out; }
     bool sp;
     if (gbool(ctx, ro, A_smoothPixelArt, &sp)) goto out;
-    o = JS_GetProperty(ctx, old, AT[A_smoothPixelArt]);
+    o = JS_PkrGet(ctx, TA, old, A_smoothPixelArt);
     if (JS_IsException(o)) goto out;
     d = !JS_IsStrictEqual(ctx, JS_NewBool(ctx, sp), o);
     JS_FreeValue(ctx, o);
@@ -630,7 +633,7 @@ out:
 
 // BatchHandlerQuad.batchTextures(glTexture, ro) with multiTexturing; Phaser's otherwise.
 static int batch_textures(JSContext *ctx, JSValueConst bh, JSValueConst tex, JSValueConst ro, double *datum) {
-    JSValue cur = JS_GetProperty(ctx, bh, AT[A_renderOptions]);
+    JSValue cur = JS_PkrGet(ctx, TA, bh, A_renderOptions);
     if (JS_IsException(cur)) return -1;
     bool mt;
     int r = gbool(ctx, cur, A_multiTexturing, &mt);
@@ -646,10 +649,10 @@ static int batch_textures(JSContext *ctx, JSValueConst bh, JSValueConst tex, JSV
     }
     if (gnum(ctx, tex, A_batchUnit, datum)) return -1;
     if (*datum != -1) return 0;
-    JSValue entry = JS_GetProperty(ctx, bh, AT[A_currentBatchEntry]);
+    JSValue entry = JS_PkrGet(ctx, TA, bh, A_currentBatchEntry);
     if (JS_IsException(entry)) return -1;
     int rc = -1;
-    JSValue texs = JS_GetProperty(ctx, entry, AT[A_texture]);
+    JSValue texs = JS_PkrGet(ctx, TA, entry, A_texture);
     double n, max;
     if (JS_IsException(texs) || gnum(ctx, texs, A_length, &n) || gnum(ctx, bh, A_maxTexturesPerBatch, &max)) goto out;
     if (n == max) {
@@ -657,9 +660,9 @@ static int batch_textures(JSContext *ctx, JSValueConst bh, JSValueConst tex, JSV
         JS_FreeValue(ctx, entry);
         JS_FreeValue(ctx, texs);
         texs = JS_UNDEFINED;
-        entry = JS_GetProperty(ctx, bh, AT[A_currentBatchEntry]);
+        entry = JS_PkrGet(ctx, TA, bh, A_currentBatchEntry);
         if (JS_IsException(entry)) goto out;
-        texs = JS_GetProperty(ctx, entry, AT[A_texture]);
+        texs = JS_PkrGet(ctx, TA, entry, A_texture);
         if (JS_IsException(texs)) goto out;
     }
     double unit;
@@ -694,19 +697,59 @@ typedef struct {
     JSValue tint2[4];  // TL, BL, TR, BR (the game object's values)
 } sub_out;
 
-// BatchHandlerQuad.batch in C. args: the values SubmitterQuad.run passes.
-static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueConst tex, JSValueConst ro, const sub_out *s) {
+// Containers kept (see js_p4_container): while one is recorded, what it submits.
+typedef struct {
+    JSValue bh, tex, ro, spa; // the batch handler, texture, render options and their smoothPixelArt
+    int n;                    // quads
+} keep_run;
+typedef struct {
+    keep_run *run;
+    float *quad;     // 28 floats each, as in the vertex buffer (the texture datum left to the replay)
+    JSValue *listed; // the objects added to the camera's render list
+    int n_run, n_quad, n_listed, max_run, max_quad, max_listed;
+} keep_out;
+static keep_out *ko; // the recording's, or NULL
+static bool grow(void **p, int n, int *max, size_t size) {
+    if (n < *max) return true;
+    int m = *max ? *max * 2 : 16;
+    void *q = realloc(*p, m * size);
+    if (!q) return false;
+    *p = q, *max = m;
+    return true;
+}
+static void keep_quad(JSContext *ctx, JSValueConst bh, JSValueConst tex, JSValueConst ro, const float *v) {
+    JSValue spa = JS_PkrGet(ctx, TA, ro, A_smoothPixelArt);
+    keep_run *r = ko->n_run ? &ko->run[ko->n_run - 1] : NULL;
+    if (JS_IsObject(spa) || !grow((void **)&ko->quad, ko->n_quad, &ko->max_quad, 28 * sizeof(float))) goto fail;
+    if (!r || !same_obj(r->bh, bh) || !same_obj(r->tex, tex) || !same_obj(r->ro, ro) || !JS_IsStrictEqual(ctx, r->spa, spa)) {
+        if (!grow((void **)&ko->run, ko->n_run, &ko->max_run, sizeof *r)) goto fail;
+        r = &ko->run[ko->n_run++];
+        *r = (keep_run){JS_DupValue(ctx, bh), JS_DupValue(ctx, tex), JS_DupValue(ctx, ro), JS_DupValue(ctx, spa), 0};
+    }
+    memcpy(ko->quad + 28 * ko->n_quad++, v, 28 * sizeof(float));
+    r->n++;
+    JS_FreeValue(ctx, spa);
+    return;
+fail:
+    JS_FreeValue(ctx, JS_IsException(spa) ? JS_GetException(ctx) : spa);
+    JS_PkrRecPause(ctx, -1); // (quad_batch's)
+    JS_PkrRecFail(ctx);
+    JS_PkrRecPause(ctx, 1);
+}
+
+// BatchHandlerQuad.batch in C: up to the quad's texture datum.
+static int batch_begin(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueConst tex, JSValueConst ro, double *datum) {
     double ic;
     if (gnum(ctx, bh, A_instanceCount, &ic)) return -1;
     if (ic == 0) {
-        JSValue mgr = JS_GetProperty(ctx, bh, AT[A_manager]);
+        JSValue mgr = JS_PkrGet(ctx, TA, bh, A_manager);
         if (JS_IsException(mgr)) return -1;
         JSValueConst args[2] = {bh, dctx};
         int r = call_v(ctx, mgr, A_setCurrentBatchNode, 2, args);
         JS_FreeValue(ctx, mgr);
         if (r) return -1;
     }
-    JSValue as = JS_GetProperty(ctx, dctx, AT[A_alphaStrategy]);
+    JSValue as = JS_PkrGet(ctx, TA, dctx, A_alphaStrategy);
     if (JS_IsException(as) || sset(ctx, ro, A_alphaStrategy, as)) return -1;
     int u = update_render_options(ctx, bh, ro);
     if (u < 0) return -1;
@@ -716,30 +759,60 @@ static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValu
     if (changed) {
         if (call_v(ctx, bh, A_run, 1, &dctx) || call_v(ctx, bh, A_updateShaderConfig, 0, NULL)) return -1;
     }
-    double datum;
-    if (batch_textures(ctx, bh, tex, ro, &datum)) return -1;
+    return batch_textures(ctx, bh, tex, ro, datum);
+}
+
+// Where the next quads go in the batch: their place in the vertex buffer, and how many can be written there.
+static float *batch_room(JSContext *ctx, JSValueConst bh, double *ic, double *per, int *room) {
+    double fpi;
+    if (gnum(ctx, bh, A_instanceCount, ic) || gnum(ctx, bh, A_floatsPerInstance, &fpi) || gnum(ctx, bh, A_instancesPerBatch, per)) return NULL;
+    JSValue layout = JS_PkrGet(ctx, TA, bh, A_vertexBufferLayout);
+    if (JS_IsException(layout)) return NULL;
+    JSValue buf = JS_PkrGet(ctx, TA, layout, A_buffer);
+    JS_FreeValue(ctx, layout);
+    if (JS_IsException(buf)) return NULL;
+    JSValue vf = JS_PkrGet(ctx, TA, buf, A_viewF32);
+    JS_FreeValue(ctx, buf);
+    if (JS_IsException(vf)) return NULL;
+    int kind;
+    uint32_t len;
+    float *v = typed(vf, &kind, &len);
+    JS_FreeValue(ctx, vf);
+    double off = *ic * fpi;
+    if (!v || kind != 1 || !(off >= 0) || off + 28 > len) { JS_ThrowRangeError(ctx, "fastpath4: vertex buffer"); return NULL; }
+    double left = *per - *ic, fit = (len - off) / 28;
+    *room = fpi != 28 || !(left >= 1) ? 1 : (int)(left < fit ? left : fit);
+    return v + (uint32_t)off;
+}
+
+// n quads were written: the counts, and Phaser's flush of a full batch.
+static int batch_wrote(JSContext *ctx, JSValueConst bh, JSValueConst dctx, double ic, double per, int n) {
+    if (snum(ctx, bh, A_instanceCount, ic + n)) return -1;
+    JSValue entry = JS_PkrGet(ctx, TA, bh, A_currentBatchEntry);
+    if (JS_IsException(entry)) return -1;
+    double cnt;
+    int r = gnum(ctx, entry, A_count, &cnt);
+    if (!r) r = snum(ctx, entry, A_count, cnt + n);
+    JS_FreeValue(ctx, entry);
+    if (r) return -1;
+    if (ic + n == per && call_v(ctx, bh, A_run, 1, &dctx)) return -1;
+    return 0;
+}
+
+// BatchHandlerQuad.batch in C. args: the values SubmitterQuad.run passes.
+static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueConst tex, JSValueConst ro, const sub_out *s) {
+    int rc = -1;
+    double datum, ic, per;
+    int room;
+    JS_PkrRecPause(ctx, 1); // the batch's own state is no part of a kept container
+    if (batch_begin(ctx, bh, dctx, tex, ro, &datum)) goto out;
     uint32_t t2[4];
     for (int k = 0; k < 4; k++) {
         if (JS_IsUndefined(s->tint2[0])) t2[k] = (uint32_t)to_i32(s->tint_mode) << 24; // tintMode << 24
         else t2[k] = tint_alpha(to_num(ctx, s->tint2[k]), s->tint_mode / 255);
     }
-    double fpi;
-    if (gnum(ctx, bh, A_instanceCount, &ic) || gnum(ctx, bh, A_floatsPerInstance, &fpi)) return -1;
-    JSValue layout = JS_GetProperty(ctx, bh, AT[A_vertexBufferLayout]);
-    if (JS_IsException(layout)) return -1;
-    JSValue buf = JS_GetProperty(ctx, layout, AT[A_buffer]);
-    JS_FreeValue(ctx, layout);
-    if (JS_IsException(buf)) return -1;
-    JSValue vf = JS_GetProperty(ctx, buf, AT[A_viewF32]);
-    JS_FreeValue(ctx, buf);
-    if (JS_IsException(vf)) return -1;
-    int kind;
-    uint32_t len;
-    float *v = typed(ctx, vf, &kind, &len);
-    JS_FreeValue(ctx, vf);
-    double off = ic * fpi;
-    if (!v || kind != 1 || !(off >= 0) || off + 28 > len) return JS_ThrowRangeError(ctx, "fastpath4: vertex buffer"), -1;
-    v += (uint32_t)off;
+    float *v = batch_room(ctx, bh, &ic, &per, &room);
+    if (!v) goto out;
     uint32_t *w = (uint32_t *)v;
     const float *q = s->quad;
     // batch(ctx, tex, x0=q0, y0=q1, x1=q2, y1=q3, x2=q6, y2=q7, x3=q4, y3=q5, ...)
@@ -750,18 +823,11 @@ static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValu
     v[7] = q[0]; v[8] = q[1]; v[9] = (float)tx; v[10] = (float)ty; v[11] = d; w[12] = t2[0]; w[13] = s->tint[0];
     v[14] = q[4]; v[15] = q[5]; v[16] = (float)(tx + tw); v[17] = (float)(ty + th); v[18] = d; w[19] = t2[3]; w[20] = s->tint[3];
     v[21] = q[6]; v[22] = q[7]; v[23] = (float)(tx + tw); v[24] = (float)ty; v[25] = d; w[26] = t2[2]; w[27] = s->tint[2];
-    if (snum(ctx, bh, A_instanceCount, ic + 1)) return -1;
-    JSValue entry = JS_GetProperty(ctx, bh, AT[A_currentBatchEntry]);
-    if (JS_IsException(entry)) return -1;
-    double cnt;
-    int r = gnum(ctx, entry, A_count, &cnt);
-    if (!r) r = snum(ctx, entry, A_count, cnt + 1);
-    JS_FreeValue(ctx, entry);
-    if (r) return -1;
-    double per;
-    if (gnum(ctx, bh, A_instancesPerBatch, &per)) return -1;
-    if (ic + 1 == per && call_v(ctx, bh, A_run, 1, &dctx)) return -1;
-    return 0;
+    if (ko) keep_quad(ctx, bh, tex, ro, v);
+    rc = batch_wrote(ctx, bh, dctx, ic, per, 1);
+out:
+    JS_PkrRecPause(ctx, -1);
+    return rc;
 }
 
 // Trimmed quads (Phaser 3.90's, js/fastpath.js and src/fastpath.c): PokeRogue's arena ground layers
@@ -785,21 +851,21 @@ static int try_trim(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueC
     bool lit;
     if (gnum(ctx, dctx, A_blendMode, &bm) || gbool(ctx, go, A_lighting, &lit)) return -1;
     if (bm != 0 || lit) return 0;
-    JSValue hv = JS_GetProperty(ctx, bh, AT[A__pkrTrim]), fv = JS_GetProperty(ctx, frame, AT[A__pkrTrim]);
+    JSValue hv = JS_PkrGet(ctx, TA, bh, A__pkrTrim), fv = JS_PkrGet(ctx, TA, frame, A__pkrTrim);
     if (JS_IsUndefined(hv) || JS_IsUndefined(fv)) {
         JS_FreeValue(ctx, hv), JS_FreeValue(ctx, fv);
         JSValueConst args[2] = {bh, frame};
-        JSValue r = JS_Call(ctx, trim_fn, JS_UNDEFINED, 2, args);
+        JSValue r = js_call(ctx, trim_fn, JS_UNDEFINED, 2, args);
         if (JS_IsException(r)) return -1;
         JS_FreeValue(ctx, r);
-        hv = JS_GetProperty(ctx, bh, AT[A__pkrTrim]), fv = JS_GetProperty(ctx, frame, AT[A__pkrTrim]);
+        hv = JS_PkrGet(ctx, TA, bh, A__pkrTrim), fv = JS_PkrGet(ctx, TA, frame, A__pkrTrim);
     }
     int rc = 0;
     if (JS_IsException(hv) || JS_IsException(fv)) rc = -1;
     else if (JS_ToBool(ctx, hv) > 0 && JS_IsObject(fv)) {
         double v[4];
         for (int i = 0; i < 4 && !rc; i++) {
-            JSValue e = JS_GetPropertyUint32(ctx, fv, i);
+            JSValue e = JS_PkrGetIndex(ctx, fv, i);
             if (JS_IsException(e) || JS_ToFloat64(ctx, &v[i], e)) rc = -1;
             JS_FreeValue(ctx, e);
         }
@@ -821,22 +887,31 @@ static int try_trim(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueC
     return rc;
 }
 
+// go[a], which one of js/fastpath4.js's texts has in store behind an accessor that measures it first if
+// that is due. (JS_PkrGet can't look behind that one.)
+static bool go_text; // the object being drawn is such a text
+static int tnum(JSContext *ctx, JSValueConst go, int a, int store, double *out) {
+    bool due = true;
+    if (go_text && gbool(ctx, go, A__pkrMeasureDirty, &due)) return -1;
+    return gnum(ctx, go, due ? a : store, out);
+}
+
 // Whether submit() can draw it: Phaser's texturer and transformer, the default run hooks, not
 // cropped, its matrices Float32Arrays. 0/1, -1.
 static int submit_ok(JSContext *ctx, JSValueConst sub, JSValueConst go, JSValueConst texturer, JSValueConst transformer) {
     if (!default_hooks(ctx, sub) || !default_hooks(ctx, texturer) || !default_hooks(ctx, transformer)) return 0;
-    JSValue f = JS_GetProperty(ctx, texturer, AT[A_run]);
+    JSValue f = JS_PkrGet(ctx, TA, texturer, A_run);
     bool ok = same_fn(f, FN[F_texRun]);
     JS_FreeValue(ctx, f);
-    f = JS_GetProperty(ctx, transformer, AT[A_run]);
+    f = JS_PkrGet(ctx, TA, transformer, A_run);
     ok = ok && same_fn(f, FN[F_trRun]);
     JS_FreeValue(ctx, f);
     if (!ok) return 0;
     bool cropped;
     if (gbool(ctx, go, A_isCropped, &cropped)) return -1;
     if (cropped) return 0;
-    JSValue q = JS_GetProperty(ctx, transformer, AT[A_quad]), c = JS_GetProperty(ctx, transformer, AT[A__calcMatrix]),
-            sp = JS_GetProperty(ctx, transformer, AT[A__spriteMatrix]);
+    JSValue q = JS_PkrGet(ctx, TA, transformer, A_quad), c = JS_PkrGet(ctx, TA, transformer, A__calcMatrix),
+            sp = JS_PkrGet(ctx, TA, transformer, A__spriteMatrix);
     ok = f32n(ctx, q, 8) && mat_of(ctx, c) && mat_of(ctx, sp);
     JS_FreeValue(ctx, q);
     JS_FreeValue(ctx, c);
@@ -855,16 +930,16 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
     JSValue view = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED, ro = JS_UNDEFINED, bh = JS_UNDEFINED, bhn = JS_UNDEFINED;
     JSValue f = JS_UNDEFINED;
     sub_out s = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}};
-    tr_quad = JS_GetProperty(ctx, transformer, AT[A_quad]);
-    calc = JS_GetProperty(ctx, transformer, AT[A__calcMatrix]);
-    spr = JS_GetProperty(ctx, transformer, AT[A__spriteMatrix]);
+    tr_quad = JS_PkrGet(ctx, TA, transformer, A_quad);
+    calc = JS_PkrGet(ctx, TA, transformer, A__calcMatrix);
+    spr = JS_PkrGet(ctx, TA, transformer, A__spriteMatrix);
     float *qd = f32n(ctx, tr_quad, 8), *cm = mat_of(ctx, calc), *sm = mat_of(ctx, spr);
     if (!qd || !cm || !sm) { JS_ThrowTypeError(ctx, "fastpath4: transformer"); goto out; }
-    frame = JS_GetProperty(ctx, go, AT[A_frame]);
+    frame = JS_PkrGet(ctx, TA, go, A_frame);
     if (JS_IsException(frame)) goto out;
     // TexturerImage.run
     double cw, ch, res;
-    source = JS_GetProperty(ctx, frame, AT[A_source]);
+    source = JS_PkrGet(ctx, TA, frame, A_source);
     if (JS_IsException(source) || gnum(ctx, frame, A_cutWidth, &cw) || gnum(ctx, frame, A_cutHeight, &ch) ||
         gnum(ctx, source, A_resolution, &res)) goto out;
     double fw = cw / res, fh = ch / res;
@@ -872,8 +947,8 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
         snum(ctx, texturer, A_frameWidth, fw) || snum(ctx, texturer, A_frameHeight, fh)) goto out;
     // TransformerImage.run
     double fx, fy, dox, doy;
-    if (gnum(ctx, frame, A_x, &fx) || gnum(ctx, frame, A_y, &fy) || gnum(ctx, go, A_displayOriginX, &dox) ||
-        gnum(ctx, go, A_displayOriginY, &doy)) goto out;
+    if (gnum(ctx, frame, A_x, &fx) || gnum(ctx, frame, A_y, &fy) || tnum(ctx, go, A_displayOriginX, A__pkr__displayOriginX, &dox) ||
+        tnum(ctx, go, A_displayOriginY, A__pkr__displayOriginY, &doy)) goto out;
     double x = -dox + fx, y = -doy + fy;
     bool pivot, flx, fly;
     if (gbool(ctx, frame, A_customPivot, &pivot) || gbool(ctx, go, A_flipX, &flx) || gbool(ctx, go, A_flipY, &fly)) goto out;
@@ -886,7 +961,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
         if (!pivot) { double rh; if (gnum(ctx, frame, A_realHeight, &rh)) goto out; y += (-rh + (doy * 2)); }
         flipy = -1;
     }
-    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    camera = JS_PkrGet(ctx, TA, dctx, A_camera);
     if (JS_IsException(camera)) goto out;
     bool use_canvas;
     if (gbool(ctx, dctx, A_useCanvas, &use_canvas)) goto out;
@@ -967,43 +1042,43 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
         if (gnum(ctx, go, tints[k], &t) || gnum(ctx, go, alphas[k], &al)) goto out;
         if (m->on) al = clamp01(al * m->alpha);
         s.tint[k] = tint_alpha(t, al);
-        s.tint2[k] = JS_GetProperty(ctx, go, AT[tints2[k]]);
+        s.tint2[k] = JS_PkrGet(ctx, TA, go, tints2[k]);
         if (JS_IsException(s.tint2[k])) goto out;
     }
     if (gnum(ctx, frame, A_u0, &s.u0) || gnum(ctx, frame, A_v0, &s.v0) || gnum(ctx, frame, A_u1, &s.u1) ||
         gnum(ctx, frame, A_v1, &s.v1)) goto out;
     // this.setRenderOptions(gameObject, normalMap, normalMapRotation)
-    ro = JS_GetProperty(ctx, sub, AT[A__renderOptions]);
-    f = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);
+    ro = JS_PkrGet(ctx, TA, sub, A__renderOptions);
+    f = JS_PkrGet(ctx, TA, sub, A_setRenderOptions);
     if (JS_IsException(ro) || JS_IsException(f)) goto out;
     int r = same_fn(f, FN[F_setRenderOptions]) ? render_options(ctx, sub, go, ro) : 1;
     if (r < 0) goto out;
     if (r == 1) {
         JSValueConst args[3] = {go, normal_map, nm_rot};
-        JSValue v = JS_Call(ctx, f, sub, 3, args);
+        JSValue v = js_call(ctx, f, sub, 3, args);
         if (JS_IsException(v)) goto out;
         JS_FreeValue(ctx, v);
         JS_FreeValue(ctx, ro); // it may have replaced it
-        ro = JS_GetProperty(ctx, sub, AT[A__renderOptions]);
+        ro = JS_PkrGet(ctx, TA, sub, A__renderOptions);
         if (JS_IsException(ro)) goto out;
     }
     // (go.customRenderNodes[this.batchHandler] || go.defaultRenderNodes[this.batchHandler]).batch(...)
-    bhn = JS_GetProperty(ctx, sub, AT[A_batchHandler]);
+    bhn = JS_PkrGet(ctx, TA, sub, A_batchHandler);
     if (JS_IsException(bhn)) goto out;
     JSAtom bha = JS_ValueToAtom(ctx, bhn);
     if (bha == JS_ATOM_NULL) goto out;
-    bh = role_node(ctx, go, bha);
+    bh = role_node(ctx, go, A_BatchHandler, bha == AT[A_BatchHandler] ? 0 : bha);
     JS_FreeAtom(ctx, bha);
     if (JS_IsException(bh)) goto out;
-    gltex = JS_GetProperty(ctx, source, AT[A_glTexture]); // texturerNode.frame.source.glTexture
+    gltex = JS_PkrGet(ctx, TA, source, A_glTexture); // texturerNode.frame.source.glTexture
     if (JS_IsException(gltex)) goto out;
     JS_FreeValue(ctx, f);
-    f = JS_GetProperty(ctx, bh, AT[A_batch]);
+    f = JS_PkrGet(ctx, TA, bh, A_batch);
     if (JS_IsException(f)) goto out;
     if (try_trim(ctx, bh, dctx, go, frame, cw, ch, &s)) goto out;
     bool native_batch = same_fn(f, FN[F_batch]) || same_fn(f, batch_fn);
     if (native_batch) {
-        JSValue ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]), bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+        JSValue ur = JS_PkrGet(ctx, TA, bh, A_updateRenderOptions), bt = JS_PkrGet(ctx, TA, bh, A_batchTextures);
         native_batch = same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
         JS_FreeValue(ctx, ur);
         JS_FreeValue(ctx, bt);
@@ -1026,7 +1101,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
         for (int k = 0; k < 4; k++) args[15 + k] = JS_NewFloat64(ctx, s.tint[k]);
         args[19] = ro;
         for (int k = 0; k < 4; k++) args[20 + k] = s.tint2[k];
-        JSValue v = JS_Call(ctx, f, bh, 24, (JSValueConst *)args);
+        JSValue v = js_call(ctx, f, bh, 24, (JSValueConst *)args);
         if (JS_IsException(v)) goto out;
         JS_FreeValue(ctx, v);
     }
@@ -1054,7 +1129,7 @@ out:
 // super.batch (1.1.20), when the handler's updateRenderOptions and batchTextures are Phaser's.
 static JSValue js_p4_batch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (r_on && argc >= 20) {
-        JSValue ur = JS_GetProperty(ctx, this_val, AT[A_updateRenderOptions]), bt = JS_GetProperty(ctx, this_val, AT[A_batchTextures]);
+        JSValue ur = JS_PkrGet(ctx, TA, this_val, A_updateRenderOptions), bt = JS_PkrGet(ctx, TA, this_val, A_batchTextures);
         bool mine = same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
         JS_FreeValue(ctx, ur);
         JS_FreeValue(ctx, bt);
@@ -1075,7 +1150,7 @@ static JSValue js_p4_batch(JSContext *ctx, JSValueConst this_val, int argc, JSVa
             return JS_UNDEFINED;
         }
     }
-    return JS_Call(ctx, FN[F_batch], this_val, argc, argv);
+    return js_call(ctx, FN[F_batch], this_val, argc, argv);
 }
 
 // SubmitterQuad.prototype.run.
@@ -1091,20 +1166,32 @@ static JSValue js_p4_run(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         }
     }
     st_run_js++;
-    return JS_Call(ctx, FN[F_runJS], this_val, argc, argv);
+    return js_call(ctx, FN[F_runJS], this_val, argc, argv);
+}
+
+// camera.renderList.push(...objs)
+static JSValue list_push(JSContext *ctx, JSValueConst camera, int n, JSValueConst *objs) {
+    JSValue list = JS_PkrGet(ctx, TA, camera, A_renderList);
+    if (JS_IsException(list)) return list;
+    JSValue r = call_m(ctx, list, A_push, n, objs);
+    JS_FreeValue(ctx, list);
+    return r;
 }
 
 // camera.addToRenderList(obj)
 static int add_to_render_list(JSContext *ctx, JSValueConst camera, JSValueConst obj) {
-    JSValue f = JS_GetProperty(ctx, camera, AT[A_addToRenderList]);
+    JSValue f = JS_PkrGet(ctx, TA, camera, A_addToRenderList);
     if (JS_IsException(f)) return -1;
     JSValue r;
     if (same_fn(f, FN[F_addToRenderList])) {
-        JSValue list = JS_GetProperty(ctx, camera, AT[A_renderList]);
-        if (JS_IsException(list)) { JS_FreeValue(ctx, f); return -1; }
-        r = call_m(ctx, list, A_push, 1, &obj);
-        JS_FreeValue(ctx, list);
-    } else r = JS_Call(ctx, f, camera, 1, &obj);
+        if (ko) {
+            if (grow((void **)&ko->listed, ko->n_listed, &ko->max_listed, sizeof(JSValue))) ko->listed[ko->n_listed++] = JS_DupValue(ctx, obj);
+            else JS_PkrRecFail(ctx);
+        }
+        JS_PkrRecPause(ctx, 1);
+        r = list_push(ctx, camera, 1, &obj);
+        JS_PkrRecPause(ctx, -1);
+    } else r = js_call(ctx, f, camera, 1, &obj);
     JS_FreeValue(ctx, f);
     if (JS_IsException(r)) return -1;
     JS_FreeValue(ctx, r);
@@ -1113,10 +1200,10 @@ static int add_to_render_list(JSContext *ctx, JSValueConst camera, JSValueConst 
 
 // child.willRender(camera). 0/1, -1.
 static int will_render(JSContext *ctx, JSValueConst go, JSValueConst camera) {
-    JSValue f = JS_GetProperty(ctx, go, AT[A_willRender]);
+    JSValue f = JS_PkrGet(ctx, TA, go, A_willRender);
     if (JS_IsException(f)) return -1;
     if (!same_fn(f, FN[F_willRender])) {
-        JSValue r = JS_Call(ctx, f, go, 1, &camera);
+        JSValue r = js_call(ctx, f, go, 1, &camera);
         JS_FreeValue(ctx, f);
         if (JS_IsException(r)) return -1;
         int b = JS_ToBool(ctx, r);
@@ -1124,7 +1211,7 @@ static int will_render(JSContext *ctx, JSValueConst go, JSValueConst camera) {
         return b;
     }
     JS_FreeValue(ctx, f);
-    JSValue dl = JS_GetProperty(ctx, go, AT[A_displayList]);
+    JSValue dl = JS_PkrGet(ctx, TA, go, A_displayList);
     if (JS_IsException(dl)) return -1;
     int list_ok = 1;
     if (JS_ToBool(ctx, dl)) {
@@ -1151,19 +1238,27 @@ static int will_render(JSContext *ctx, JSValueConst go, JSValueConst camera) {
 
 // Whether a child's alpha corners, scroll factor, setAlpha / setScrollFactor and render step are
 // Phaser's (js/fastpath4.js protoOk), by its prototype. 0/1, -1.
+static bool proto_text; // of the prototype proto_fast was asked about last (its answer 4: 1, and js/fastpath4.js's texts)
 static int proto_fast(JSContext *ctx, JSValueConst child) {
     JSValue p = JS_GetPrototype(ctx, child);
     if (JS_IsException(p)) return -1;
-    for (int i = 0; i < proto_n; i++)
-        if (same_obj(proto_seen[i], p)) { JS_FreeValue(ctx, p); return proto_ok[i]; }
-    JSValue r = JS_Call(ctx, FN[F_protoOk], JS_UNDEFINED, 1, (JSValueConst *)&p);
+    static int last; // most often the same as the one before
+    if (last >= proto_n || !same_obj(proto_seen[last], p))
+        for (last = 0; last < proto_n && !same_obj(proto_seen[last], p); last++) { }
+    if (last < proto_n) {
+        JS_FreeValue(ctx, p);
+        proto_text = proto_ok[last] == 4;
+        return proto_text ? 1 : proto_ok[last];
+    }
+    JSValue r = JS_Call(ctx, FN[F_protoOk], JS_UNDEFINED, 1, (JSValueConst *)&p); // (its answer is kept for good)
     if (JS_IsException(r)) { JS_FreeValue(ctx, p); return -1; }
     int32_t ok = 0;
     if (JS_ToInt32(ctx, &ok, r)) { JS_FreeValue(ctx, r); JS_FreeValue(ctx, p); return -1; }
     JS_FreeValue(ctx, r);
     if (proto_n < PROTO_CACHE) proto_seen[proto_n] = p, proto_ok[proto_n++] = ok;
     else JS_FreeValue(ctx, p);
-    return ok;
+    proto_text = ok == 4;
+    return proto_text ? 1 : ok;
 }
 
 // GetCalcMatrix(src, camera, parentMatrix, !drawingContext.useCanvas).calc into cm. Its matrices are
@@ -1174,7 +1269,7 @@ static int calc_matrix(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     JSValue cmat = JS_UNDEFINED;
     bool use_canvas;
     if (gbool(ctx, dctx, A_useCanvas, &use_canvas)) goto out;
-    cmat = JS_GetProperty(ctx, camera, AT[use_canvas ? A_matrixCombined : A_matrix]);
+    cmat = JS_PkrGet(ctx, TA, camera, use_canvas ? A_matrixCombined : A_matrix);
     if (JS_IsException(cmat)) goto out;
     float *vm = mat_of(ctx, cmat);
     if (!vm) { JS_ThrowTypeError(ctx, "fastpath4: camera matrix"); goto out; }
@@ -1233,22 +1328,22 @@ out:
 // handler is Phaser's (BatchHandlerQuad.batch as quad_batch). m: a container's multipliers.
 // 1: drawn; 0: another batch handler (the caller runs Phaser's); -1.
 static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst parent, const mul_t *m) {
-    JSValue bh = role_node(ctx, src, AT[A_BatchHandler]);
+    JSValue bh = role_node(ctx, src, A_BatchHandler, 0);
     if (JS_IsException(bh)) return -1;
-    JSValue b = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
-            bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+    JSValue b = JS_PkrGet(ctx, TA, bh, A_batch), ur = JS_PkrGet(ctx, TA, bh, A_updateRenderOptions),
+            bt = JS_PkrGet(ctx, TA, bh, A_batchTextures);
     bool mine = (same_fn(b, FN[F_batch]) || same_fn(b, batch_fn)) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
     JS_FreeValue(ctx, b);
     JS_FreeValue(ctx, ur);
     JS_FreeValue(ctx, bt);
     if (!mine) { JS_FreeValue(ctx, bh); return 0; }
     int rc = -1;
-    JSValue verts = JS_GetProperty(ctx, src, AT[A_vertices]), camera = JS_UNDEFINED;
+    JSValue verts = JS_PkrGet(ctx, TA, src, A_vertices), camera = JS_UNDEFINED;
     JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED;
     double n;
     if (JS_IsException(verts) || gnum(ctx, verts, A_length, &n)) goto out;
     if (n == 0) { rc = 1; goto out; }
-    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    camera = JS_PkrGet(ctx, TA, dctx, A_camera);
     if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
     double alpha;
     if (gnum(ctx, src, A_alpha, &alpha)) goto out;
@@ -1260,17 +1355,17 @@ static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVal
     if (gnum(ctx, src, A_tint, &tint)) goto out;
     uint32_t color = tint_alpha(tint, alpha);
     for (int k = 0; k < 4; k++) s.tint[k] = color;
-    frame = JS_GetProperty(ctx, src, AT[A_frame]);
+    frame = JS_PkrGet(ctx, TA, src, A_frame);
     if (JS_IsException(frame)) goto out;
-    source = JS_GetProperty(ctx, frame, AT[A_source]);
+    source = JS_PkrGet(ctx, TA, frame, A_source);
     if (JS_IsException(source)) goto out;
-    gltex = JS_GetProperty(ctx, source, AT[A_glTexture]);
+    gltex = JS_PkrGet(ctx, TA, source, A_glTexture);
     if (JS_IsException(gltex) || gnum(ctx, src, A_tintMode, &s.tint_mode)) goto out;
     for (int64_t i = 0; i < (int64_t)n; i += 6) {
         double x, y, xw, yh;
-        JSValue vtl = JS_GetPropertyInt64(ctx, verts, i + 1);
+        JSValue vtl = JS_PkrGetIndex(ctx, verts, i + 1);
         if (JS_IsException(vtl)) goto out;
-        JSValue vbr = JS_GetPropertyInt64(ctx, verts, i + 2);
+        JSValue vbr = JS_PkrGetIndex(ctx, verts, i + 2);
         if (JS_IsException(vbr)) { JS_FreeValue(ctx, vtl); goto out; }
         int r = gnum(ctx, vtl, A_vx, &x) || gnum(ctx, vtl, A_vy, &y) || gnum(ctx, vbr, A_vx, &xw) || gnum(ctx, vbr, A_vy, &yh) ||
                 gnum(ctx, vtl, A_u, &s.u0) || gnum(ctx, vtl, A_v, &s.v0) || gnum(ctx, vbr, A_u, &s.u1) || gnum(ctx, vbr, A_v, &s.v1);
@@ -1308,7 +1403,7 @@ static JSValue js_p4_nine(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         if (r < 0) return JS_EXCEPTION;
         if (r) return JS_UNDEFINED;
     }
-    return JS_Call(ctx, FN[F_nineJS], this_val, argc, argv);
+    return js_call(ctx, FN[F_nineJS], this_val, argc, argv);
 }
 
 // One character of a bitmap text: BatchChar(drawingContext, submitter, src, char, glyph, ox, oy,
@@ -1334,14 +1429,14 @@ static int bt_char(JSContext *ctx, bt_state *b, JSValueConst ch, JSValueConst gl
                    xw * a + yh * c + e, xw * b2 + yh * d + f, xw * a + y * c + e, xw * b2 + y * d + f};
     for (int k = 0; k < 8; k++) s->quad[k] = (float)(b->round ? js_round(q[k]) : q[k]);
     if (JS_IsUndefined(b->ro)) { // this.setRenderOptions(gameObject)
-        b->ro = JS_GetProperty(ctx, b->sub, AT[A__renderOptions]);
+        b->ro = JS_PkrGet(ctx, TA, b->sub, A__renderOptions);
         if (JS_IsException(b->ro)) { b->ro = JS_UNDEFINED; return -1; }
         int r = render_options(ctx, b->sub, b->src, b->ro);
         if (r < 0) return -1;
         if (r == 1) {
             if (call_v(ctx, b->sub, A_setRenderOptions, 1, &b->src)) return -1;
             JS_FreeValue(ctx, b->ro); // it may have replaced it
-            b->ro = JS_GetProperty(ctx, b->sub, AT[A__renderOptions]);
+            b->ro = JS_PkrGet(ctx, TA, b->sub, A__renderOptions);
             if (JS_IsException(b->ro)) { b->ro = JS_UNDEFINED; return -1; }
         }
     }
@@ -1355,6 +1450,27 @@ static void bt_tints(const double rgb[4], const double al[4], double mul, sub_ou
     for (int k = 0; k < 4; k++) s->tint[k] = tint_alpha(rgb[k], mul * al[k]);
 }
 
+// src.getTextBounds(false): the bounds it has, unless they are out of date.
+static JSValue text_bounds(JSContext *ctx, JSValueConst src) {
+    JSValue f = JS_PkrGet(ctx, TA, src, A_getTextBounds);
+    if (JS_IsException(f)) return f;
+    bool mine = same_fn(f, FN[F_getTextBounds]);
+    JS_FreeValue(ctx, f);
+    if (mine) {
+        JSValue b = JS_PkrGet(ctx, TA, src, A__bounds);
+        bool dirty;
+        double sx, sy, bx, by;
+        if (JS_IsException(b)) return b;
+        if (JS_IsObject(b)) {
+            if (gbool(ctx, src, A__dirty, &dirty) || gnum(ctx, src, A_scaleX, &sx) || gnum(ctx, src, A_scaleY, &sy) ||
+                gnum(ctx, b, A_scaleX, &bx) || gnum(ctx, b, A_scaleY, &by)) { JS_FreeValue(ctx, b); return JS_EXCEPTION; }
+            if (!dirty && sx == bx && sy == by) return b;
+        }
+        JS_FreeValue(ctx, b);
+    }
+    return call_m(ctx, src, A_getTextBounds, 1, (JSValueConst[]){JS_FALSE});
+}
+
 // Phaser's BitmapTextWebGLRenderer(renderer, src, drawingContext, parentMatrix) when its submitter
 // is Phaser's SubmitterQuad (the native run, Phaser's setRenderOptions and run hooks) and the batch
 // handler Phaser's. Its character layout is Phaser's getTextBounds. m: a container's multipliers.
@@ -1366,10 +1482,10 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     JSValue chars = JS_UNDEFINED, colors = JS_UNDEFINED;
     bt_state b = {.ro = JS_UNDEFINED};
     sub_out s1 = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}}, s2 = s1;
-    sub = role_node(ctx, src, AT[A_Submitter]);
+    sub = role_node(ctx, src, A_Submitter, 0);
     if (JS_IsException(sub)) goto out;
     {
-        JSValue run = JS_GetProperty(ctx, sub, AT[A_run]), sro = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);
+        JSValue run = JS_PkrGet(ctx, TA, sub, A_run), sro = JS_PkrGet(ctx, TA, sub, A_setRenderOptions);
         bool mine = same_fn(run, run_fn) && same_fn(sro, FN[F_setRenderOptions]) && default_hooks(ctx, sub);
         JS_FreeValue(ctx, run);
         JS_FreeValue(ctx, sro);
@@ -1377,16 +1493,16 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
         if (mine && gbool(ctx, src, A_lighting, &lit)) goto out;
         if (!mine || lit) { rc = 0; goto out; }
     }
-    bhn = JS_GetProperty(ctx, sub, AT[A_batchHandler]);
+    bhn = JS_PkrGet(ctx, TA, sub, A_batchHandler);
     if (JS_IsException(bhn)) goto out;
     {
         JSAtom bha = JS_ValueToAtom(ctx, bhn);
         if (bha == JS_ATOM_NULL) goto out;
-        bh = role_node(ctx, src, bha);
+        bh = role_node(ctx, src, A_BatchHandler, bha == AT[A_BatchHandler] ? 0 : bha);
         JS_FreeAtom(ctx, bha);
         if (JS_IsException(bh)) goto out;
-        JSValue f = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
-                bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+        JSValue f = JS_PkrGet(ctx, TA, bh, A_batch), ur = JS_PkrGet(ctx, TA, bh, A_updateRenderOptions),
+                bt = JS_PkrGet(ctx, TA, bh, A_batchTextures);
         bool mine = (same_fn(f, FN[F_batch]) || same_fn(f, batch_fn)) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
         JS_FreeValue(ctx, f);
         JS_FreeValue(ctx, ur);
@@ -1394,13 +1510,13 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
         if (!mine) { rc = 0; goto out; }
     }
     double len;
-    text = JS_GetProperty(ctx, src, AT[A__text]);
+    text = JS_PkrGet(ctx, TA, src, A__text);
     if (JS_IsException(text) || gnum(ctx, text, A_length, &len)) goto out;
     if (len == 0) { rc = 1; goto out; }
-    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    camera = JS_PkrGet(ctx, TA, dctx, A_camera);
     if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
     if (calc_matrix(ctx, src, dctx, camera, parent, m, b.cm)) goto out;
-    colors = JS_GetProperty(ctx, src, AT[A_charColors]);
+    colors = JS_PkrGet(ctx, TA, src, A_charColors);
     if (JS_IsException(colors)) goto out;
     static const int tints[4] = {A_tintTopLeft, A_tintBottomLeft, A_tintTopRight, A_tintBottomRight};
     static const int alphas[4] = {A__alphaTL, A__alphaBL, A__alphaTR, A__alphaBR};
@@ -1413,7 +1529,7 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     bt_tints(rgb, al, 1, &s1);
     static const int tints2[4] = {A_tint2TopLeft, A_tint2BottomLeft, A_tint2TopRight, A_tint2BottomRight};
     for (int k = 0; k < 4; k++) { // the secondary tint (Phaser 4.3), for the shadow and coloured characters too
-        s1.tint2[k] = JS_GetProperty(ctx, src, AT[tints2[k]]);
+        s1.tint2[k] = JS_PkrGet(ctx, TA, src, tints2[k]);
         if (JS_IsException(s1.tint2[k])) { s1.tint2[k] = JS_UNDEFINED; goto out; }
         s2.tint2[k] = JS_DupValue(ctx, s1.tint2[k]);
     }
@@ -1423,18 +1539,18 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
         if (wr < 0) goto out;
         b.round = wr;
     }
-    bounds = call_m(ctx, src, A_getTextBounds, 1, (JSValueConst[]){JS_FALSE});
+    bounds = text_bounds(ctx, src);
     if (JS_IsException(bounds)) goto out;
-    chars = JS_GetProperty(ctx, bounds, AT[A_characters]);
+    chars = JS_PkrGet(ctx, TA, bounds, A_characters);
     double n;
     if (JS_IsException(chars) || gnum(ctx, chars, A_length, &n)) goto out;
     double sx, sy;
     if (gnum(ctx, src, A_dropShadowX, &sx) || gnum(ctx, src, A_dropShadowY, &sy)) goto out;
-    frame = JS_GetProperty(ctx, src, AT[A_frame]);
+    frame = JS_PkrGet(ctx, TA, src, A_frame);
     if (JS_IsException(frame)) goto out;
-    source = JS_GetProperty(ctx, frame, AT[A_source]);
+    source = JS_PkrGet(ctx, TA, frame, A_source);
     if (JS_IsException(source)) goto out;
-    gltex = JS_GetProperty(ctx, source, AT[A_glTexture]);
+    gltex = JS_PkrGet(ctx, TA, source, A_glTexture);
     if (JS_IsException(gltex) || gnum(ctx, src, A_displayOriginX, &b.dox) || gnum(ctx, src, A_displayOriginY, &b.doy)) goto out;
     b.sub = sub, b.src = src, b.dctx = dctx, b.bh = bh, b.gltex = gltex;
     bool shadow = sx != 0 || sy != 0;
@@ -1447,9 +1563,9 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     }
     for (int pass = shadow ? 0 : 1; pass < 2; pass++) {
         for (int64_t i = 0; i < (int64_t)n; i++) {
-            JSValue ch = JS_GetPropertyInt64(ctx, chars, i);
+            JSValue ch = JS_PkrGetIndex(ctx, chars, i);
             if (JS_IsException(ch)) goto out;
-            JSValue glyph = JS_GetProperty(ctx, ch, AT[A_glyph]);
+            JSValue glyph = JS_PkrGet(ctx, TA, ch, A_glyph);
             double code, gw, gh;
             int r = -1;
             if (JS_IsException(glyph) || gnum(ctx, ch, A_code, &code) || gnum(ctx, glyph, A_width, &gw) ||
@@ -1457,9 +1573,12 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
             r = 0;
             if (code == 32 || gw == 0 || gh == 0) goto ch_out;
             if (pass == 0) { r = bt_char(ctx, &b, ch, glyph, sx, sy, &s2); goto ch_out; }
-            JSValue ci = JS_GetProperty(ctx, ch, AT[A_i]);
+            JSValue ci = JS_PkrGet(ctx, TA, ch, A_i);
             if (JS_IsException(ci)) { r = -1; goto ch_out; }
-            JSValue color = JS_GetPropertyValue(ctx, colors, ci); // frees ci
+            double cid;
+            JSValue color = is_num(ci, &cid) && cid >= 0 && cid == (int32_t)cid ? JS_PkrGetIndex(ctx, colors, (int32_t)cid)
+                                                                            : (JS_PkrRecFail(ctx), JS_GetPropertyValue(ctx, colors, JS_DupValue(ctx, ci)));
+            JS_FreeValue(ctx, ci);
             if (JS_IsException(color)) { r = -1; goto ch_out; }
             if (JS_ToBool(ctx, color)) {
                 static const int ctints[4] = {A_tintTL, A_tintBL, A_tintTR, A_tintBR};
@@ -1505,7 +1624,7 @@ static JSValue js_p4_bitmap_text(JSContext *ctx, JSValueConst this_val, int argc
         if (r < 0) return JS_EXCEPTION;
         if (r) return JS_UNDEFINED;
     }
-    return JS_Call(ctx, FN[F_btJS], this_val, argc, argv);
+    return js_call(ctx, FN[F_btJS], this_val, argc, argv);
 }
 
 // A bitmap text in a container (Phaser's Alpha and ScrollFactor, its render step Phaser's or the
@@ -1513,9 +1632,9 @@ static JSValue js_p4_bitmap_text(JSContext *ctx, JSValueConst this_val, int argc
 static int child_bitmap(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst tm, const mul_t *m) {
     int ok = proto_fast(ctx, child);
     if (ok != 1) return ok < 0 ? -1 : 0;
-    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    JSValue steps = JS_PkrGet(ctx, TA, child, A__renderSteps);
     if (JS_IsException(steps)) return -1;
-    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JSValue step = JS_PkrGetIndex(ctx, steps, 0);
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
     bool mine = same_fn(step, bt_fn) || same_fn(step, FN[F_btJS]);
@@ -1528,9 +1647,9 @@ static int child_bitmap(JSContext *ctx, JSValueConst child, JSValueConst dctx, J
 static int child_nine(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst tm, const mul_t *m) {
     int ok = proto_fast(ctx, child);
     if (ok != 3) return ok < 0 ? -1 : 0;
-    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    JSValue steps = JS_PkrGet(ctx, TA, child, A__renderSteps);
     if (JS_IsException(steps)) return -1;
-    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JSValue step = JS_PkrGetIndex(ctx, steps, 0);
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
     bool mine = same_fn(step, nine_fn) || same_fn(step, FN[F_nineJS]);
@@ -1547,9 +1666,10 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
                       bool fields_set) {
     int ok = proto_fast(ctx, child);
     if (ok != 1) return ok < 0 ? -1 : 0;
-    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    bool ours = proto_text;
+    JSValue steps = JS_PkrGet(ctx, TA, child, A__renderSteps);
     if (JS_IsException(steps)) return -1;
-    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JSValue step = JS_PkrGetIndex(ctx, steps, 0);
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
     bool lazy = same_fn(step, FN[F_textLazy]);
@@ -1558,19 +1678,19 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     JS_FreeValue(ctx, step);
     if (!fast) return 0;
     if (lazy) { // js/fastpath4.js's texts: a change is drawn and uploaded when the text is rendered
-        JSValue d = JS_GetProperty(ctx, child, AT[A__pkrTextDirty]);
+        JSValue d = JS_PkrGet(ctx, TA, child, A__pkrTextDirty);
         if (JS_IsException(d)) return -1;
         bool dirty = JS_ToBool(ctx, d);
         JS_FreeValue(ctx, d);
         if (dirty) {
-            JSValue r = JS_Call(ctx, FN[F_textDraw], JS_UNDEFINED, 1, &child);
+            JSValue r = js_call(ctx, FN[F_textDraw], JS_UNDEFINED, 1, &child);
             if (JS_IsException(r)) return -1;
             JS_FreeValue(ctx, r);
         }
     }
-    JSValue sub = role_node(ctx, child, AT[A_Submitter]);
+    JSValue sub = role_node(ctx, child, A_Submitter, 0);
     if (JS_IsException(sub)) return -1;
-    JSValue run = JS_GetProperty(ctx, sub, AT[A_run]), sro = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);
+    JSValue run = JS_PkrGet(ctx, TA, sub, A_run), sro = JS_PkrGet(ctx, TA, sub, A_setRenderOptions);
     bool mine = same_fn(run, run_fn) && (fields_set || same_fn(sro, FN[F_setRenderOptions]));
     JS_FreeValue(ctx, run);
     JS_FreeValue(ctx, sro);
@@ -1578,8 +1698,9 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     JSValue tx = JS_UNDEFINED, tf = JS_UNDEFINED;
     if (!mine) goto out;
     r = -1;
-    tx = role_node(ctx, child, AT[A_Texturer]);
-    tf = role_node(ctx, child, AT[A_Transformer]);
+    go_text = ours && lazy;
+    tx = role_node(ctx, child, A_Texturer, 0);
+    tf = role_node(ctx, child, A_Transformer, 0);
     if (JS_IsException(tx) || JS_IsException(tf)) goto out;
     bool lit;
     if (gbool(ctx, child, A_lighting, &lit)) goto out;
@@ -1588,13 +1709,14 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     r = -1;
     if (text) { // TextWebGLRenderer: nothing for an empty text
         double w, h;
-        if (gnum(ctx, child, A_width, &w) || gnum(ctx, child, A_height, &h)) goto out;
+        if (tnum(ctx, child, A_width, A__pkr_width, &w) || tnum(ctx, child, A_height, A__pkr_height, &h)) goto out;
         if (w == 0 || h == 0) { r = 1; goto out; }
     }
     if (add_to_render_list(ctx, camera, child)) goto out;
     if (submit(ctx, sub, dctx, child, tm, tx, tf, JS_UNDEFINED, JS_UNDEFINED, m)) goto out;
     r = 1;
 out:
+    go_text = false;
     JS_FreeValue(ctx, tx);
     JS_FreeValue(ctx, tf);
     JS_FreeValue(ctx, sub);
@@ -1611,13 +1733,15 @@ static int set_alpha_single(JSContext *ctx, JSValueConst ct, double v) { // Alph
 // A container in a container, its render step the native one: Phaser's setScrollFactor and
 // setAlpha around it (the parent's multipliers) done here as those functions do them, without
 // calling them and renderWebGLStep. 1: drawn; 0: not one; -1.
+static JSValue draw_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static int child_container(JSContext *ctx, JSValueConst renderer, JSValueConst child, JSValueConst dctx,
                            JSValueConst tm, JSValueConst children, int64_t i, const mul_t *m) {
     int ok = proto_fast(ctx, child);
     if (ok != 2) return ok < 0 ? -1 : 0;
-    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    JSValue steps = JS_PkrGet(ctx, TA, child, A__renderSteps);
     if (JS_IsException(steps)) return -1;
-    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JSValue step = JS_PkrGetIndex(ctx, steps, 0);
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
     bool mine = same_fn(step, container_fn);
@@ -1626,12 +1750,12 @@ static int child_container(JSContext *ctx, JSValueConst renderer, JSValueConst c
     double a;
     if (gnum(ctx, child, A__alpha, &a)) return -1;
     int r = -1;
-    JSValue csx = JS_GetProperty(ctx, child, AT[A_scrollFactorX]), csy = JS_GetProperty(ctx, child, AT[A_scrollFactorY]);
+    JSValue csx = JS_PkrGet(ctx, TA, child, A_scrollFactorX), csy = JS_PkrGet(ctx, TA, child, A_scrollFactorY);
     if (JS_IsException(csx) || JS_IsException(csy)) goto out;
     if (snum(ctx, child, A_scrollFactorX, to_num(ctx, csx) * m->sfx) || snum(ctx, child, A_scrollFactorY, to_num(ctx, csy) * m->sfy) ||
         set_alpha_single(ctx, child, a * m->alpha)) goto out;
     JSValueConst args[7] = {renderer, child, dctx, tm, JS_NewInt32(ctx, 0), children, JS_NewInt64(ctx, i)};
-    JSValue ret = JS_Call(ctx, container_fn, JS_UNDEFINED, 7, args);
+    JSValue ret = js_p4_container(ctx, JS_UNDEFINED, 7, args);
     if (JS_IsException(ret)) goto out;
     JS_FreeValue(ctx, ret);
     if (set_alpha_single(ctx, child, a) || sset(ctx, child, A_scrollFactorX, JS_DupValue(ctx, csx)) ||
@@ -1690,21 +1814,21 @@ static int container_matrix(JSContext *ctx, JSValueConst ct, JSValueConst parent
 
 // Phaser's ContainerWebGLRenderer(renderer, container, drawingContext, parentMatrix, ...), with its
 // images, sprites and texts drawn by child_fast.
-static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    if (!r_on || argc < 4) return JS_Call(ctx, FN[F_containerJS], this_val, argc, argv);
+static JSValue draw_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc;
     JSValueConst renderer = argv[0], ct = argv[1], dctx = argv[2], parent = argv[3];
-    JSValue camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    JSValue camera = JS_PkrGet(ctx, TA, dctx, A_camera);
     if (JS_IsException(camera)) return JS_EXCEPTION;
     JSValue children = JS_UNDEFINED, tm = JS_UNDEFINED, base = JS_DupValue(ctx, dctx), cur = JS_UNDEFINED;
     JSValue ret = JS_EXCEPTION;
     if (add_to_render_list(ctx, camera, ct)) goto out;
-    children = JS_GetProperty(ctx, ct, AT[A_list]);
+    children = JS_PkrGet(ctx, TA, ct, A_list);
     double n;
     if (JS_IsException(children) || gnum(ctx, children, A_length, &n)) goto out;
     if (n == 0) { ret = JS_UNDEFINED; goto out; }
-    tm = JS_GetProperty(ctx, ct, AT[A_localTransform]);
+    tm = JS_PkrGet(ctx, TA, ct, A_localTransform);
     if (JS_IsException(tm) || container_matrix(ctx, ct, parent, tm)) goto out;
-    JSValue cbm = JS_GetProperty(ctx, ct, AT[A_blendMode]), bbm = JS_GetProperty(ctx, base, AT[A_blendMode]);
+    JSValue cbm = JS_PkrGet(ctx, TA, ct, A_blendMode), bbm = JS_PkrGet(ctx, TA, base, A_blendMode);
     bool ct_blend = !JS_IsStrictEqual(ctx, cbm, JS_NewInt32(ctx, -1)), base0 = JS_IsStrictEqual(ctx, bbm, JS_NewInt32(ctx, 0));
     JS_FreeValue(ctx, cbm);
     JS_FreeValue(ctx, bbm);
@@ -1720,7 +1844,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
     mul_t m = {0, 0, 0, true};
     if (gnum(ctx, ct, A_alpha, &m.alpha) || gnum(ctx, ct, A_scrollFactorX, &m.sfx) || gnum(ctx, ct, A_scrollFactorY, &m.sfy)) goto out;
     for (int64_t i = 0; i < (int64_t)n; i++) {
-        JSValue child = JS_GetPropertyInt64(ctx, children, i);
+        JSValue child = JS_PkrGetIndex(ctx, children, i);
         if (JS_IsException(child)) goto out;
         int rc = -1;
         int wr = will_render(ctx, child, camera);
@@ -1728,7 +1852,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
         JSValue a[4] = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}, csx = JS_UNDEFINED, csy = JS_UNDEFINED;
         JSValue fsf = JS_UNDEFINED, fal = JS_UNDEFINED;
         if (!ct_blend) { // a child with another blend mode gets a context of its own
-            JSValue chbm = JS_GetProperty(ctx, child, AT[A_blendMode]);
+            JSValue chbm = JS_PkrGet(ctx, TA, child, A_blendMode);
             if (JS_IsStrictEqual(ctx, chbm, JS_NewInt32(ctx, skip_check))) {
                 // Phaser 4.3: one without a blend mode of its own (a nested container) goes back
                 // to the base context rather than keep a previous sibling's
@@ -1740,7 +1864,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
                 }
                 goto blend_done;
             }
-            JSValue curbm = JS_GetProperty(ctx, cur, AT[A_blendMode]);
+            JSValue curbm = JS_PkrGet(ctx, TA, cur, A_blendMode);
             bool other = !JS_IsStrictEqual(ctx, chbm, curbm);
             JS_FreeValue(ctx, curbm);
             if (other) {
@@ -1775,11 +1899,11 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             if (pf == 1) {
                 static const int corner[4] = {A__alphaTL, A__alphaTR, A__alphaBL, A__alphaBR};
                 for (int k = 0; k < 4; k++) {
-                    a[k] = JS_GetProperty(ctx, child, AT[corner[k]]);
+                    a[k] = JS_PkrGet(ctx, TA, child, corner[k]);
                     if (JS_IsException(a[k])) goto child_out;
                 }
-                csx = JS_GetProperty(ctx, child, AT[A_scrollFactorX]);
-                csy = JS_GetProperty(ctx, child, AT[A_scrollFactorY]);
+                csx = JS_PkrGet(ctx, TA, child, A_scrollFactorX);
+                csy = JS_PkrGet(ctx, TA, child, A_scrollFactorY);
                 if (JS_IsException(csx) || JS_IsException(csy)) goto child_out;
                 if (snum(ctx, child, A_scrollFactorX, to_num(ctx, csx) * m.sfx) ||
                     snum(ctx, child, A_scrollFactorY, to_num(ctx, csy) * m.sfy)) goto child_out;
@@ -1806,38 +1930,38 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             }
         }
         // Phaser's way: the multipliers set on the child around its render step.
-        a[0] = JS_GetProperty(ctx, child, AT[A_alphaTopLeft]);
+        a[0] = JS_PkrGet(ctx, TA, child, A_alphaTopLeft);
         if (JS_IsException(a[0])) goto child_out;
         if (!JS_IsUndefined(a[0])) {
-            a[1] = JS_GetProperty(ctx, child, AT[A_alphaTopRight]);
-            a[2] = JS_GetProperty(ctx, child, AT[A_alphaBottomLeft]);
-            a[3] = JS_GetProperty(ctx, child, AT[A_alphaBottomRight]);
+            a[1] = JS_PkrGet(ctx, TA, child, A_alphaTopRight);
+            a[2] = JS_PkrGet(ctx, TA, child, A_alphaBottomLeft);
+            a[3] = JS_PkrGet(ctx, TA, child, A_alphaBottomRight);
             if (JS_IsException(a[1]) || JS_IsException(a[2]) || JS_IsException(a[3])) goto child_out;
         } else {
             JS_FreeValue(ctx, a[0]);
-            a[0] = JS_GetProperty(ctx, child, AT[A_alpha]);
+            a[0] = JS_PkrGet(ctx, TA, child, A_alpha);
             if (JS_IsException(a[0])) goto child_out;
             for (int k = 1; k < 4; k++) a[k] = JS_DupValue(ctx, a[0]);
         }
-        csx = JS_GetProperty(ctx, child, AT[A_scrollFactorX]);
-        csy = JS_GetProperty(ctx, child, AT[A_scrollFactorY]);
+        csx = JS_PkrGet(ctx, TA, child, A_scrollFactorX);
+        csy = JS_PkrGet(ctx, TA, child, A_scrollFactorY);
         if (JS_IsException(csx) || JS_IsException(csy)) goto child_out;
-        fsf = JS_GetProperty(ctx, child, AT[A_setScrollFactor]);
+        fsf = JS_PkrGet(ctx, TA, child, A_setScrollFactor);
         if (JS_IsException(fsf)) goto child_out;
         bool has_sf = JS_ToBool(ctx, fsf);
         if (has_sf) {
             JSValue v[2] = {JS_NewFloat64(ctx, to_num(ctx, csx) * m.sfx), JS_NewFloat64(ctx, to_num(ctx, csy) * m.sfy)};
-            JSValue r = JS_Call(ctx, fsf, child, 2, v);
+            JSValue r = js_call(ctx, fsf, child, 2, v);
             if (JS_IsException(r)) goto child_out;
             JS_FreeValue(ctx, r);
         }
-        fal = JS_GetProperty(ctx, child, AT[A_setAlpha]);
+        fal = JS_PkrGet(ctx, TA, child, A_setAlpha);
         if (JS_IsException(fal)) goto child_out;
         bool has_al = JS_ToBool(ctx, fal);
         if (has_al) {
             JSValue v[4];
             for (int k = 0; k < 4; k++) v[k] = JS_NewFloat64(ctx, to_num(ctx, a[k]) * m.alpha);
-            JSValue r = JS_Call(ctx, fal, child, 4, v);
+            JSValue r = js_call(ctx, fal, child, 4, v);
             if (JS_IsException(r)) goto child_out;
             JS_FreeValue(ctx, r);
         }
@@ -1847,13 +1971,13 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             if (call_v(ctx, child, A_renderWebGLStep, 7, args)) goto child_out;
         }
         if (has_al) { // (Phaser reads setAlpha / setScrollFactor again; the same functions)
-            JSValue r = JS_Call(ctx, fal, child, 4, a);
+            JSValue r = js_call(ctx, fal, child, 4, a);
             if (JS_IsException(r)) goto child_out;
             JS_FreeValue(ctx, r);
         }
         if (has_sf) {
             JSValue v[2] = {csx, csy};
-            JSValue r = JS_Call(ctx, fsf, child, 2, v);
+            JSValue r = js_call(ctx, fsf, child, 2, v);
             if (JS_IsException(r)) goto child_out;
             JS_FreeValue(ctx, r);
         }
@@ -1875,6 +1999,213 @@ out:
     JS_FreeValue(ctx, tm);
     JS_FreeValue(ctx, children);
     JS_FreeValue(ctx, camera);
+    return ret;
+}
+
+// Containers kept. Most of what a battle shows hardly changes from frame to frame (the item bar, the
+// info boxes, the menus), and drawing it reads ~100 properties per object. So a container's drawing is
+// recorded: every property and array element it read, with its value (patches/quickjs-0009), and the quads and render
+// list entries that came out. While all of those reads would give the same again, and what
+// the container was called with is the same, its drawing is what it was: the quads are batched as they are.
+// Only drawings that ran no JS (but for batch flushes) are kept; an outer container is tried first, and
+// one that keeps changing less and less often, its inner ones then having theirs.
+#define KEEP_SLOTS 128
+#define KEEP_PROBE 8
+#define KEEP_AGE 600             // containers drawn from JS (a few per frame) without it: dropped
+#define KEEP_BYTES (1536 * 1024) // all of them
+typedef struct {
+    float parent[6], matrix[6], combined[6];
+    bool has_parent, use_canvas;
+    JSValue camera, blend; // borrowed while comparing, held in a slot
+} keep_key;
+typedef struct {
+    JSValue ct;            // JS_UNDEFINED: free
+    JSPkrDeps *deps;       // NULL: nothing kept
+    keep_out out;
+    keep_key key;
+    size_t bytes;
+    uint32_t seen, hits;
+    int wait, fails;
+} keep_slot;
+static keep_slot keeps[KEEP_SLOTS];
+static bool keep_ready, keep_on = true, keep_check; // keep_check: each is drawn all the same, and compared (tests)
+static uint32_t keep_tick;
+static bool keep_trim; // what is kept was drawn with trimmed quads on
+static size_t keep_bytes;
+static double st_keep_hit, st_keep_quads, st_keep_rec, st_keep_fail, st_keep_changed, st_keep_wrong;
+
+static void keep_out_free(JSContext *ctx, keep_out *o) {
+    for (int i = 0; i < o->n_run; i++) {
+        JS_FreeValue(ctx, o->run[i].bh), JS_FreeValue(ctx, o->run[i].tex);
+        JS_FreeValue(ctx, o->run[i].ro), JS_FreeValue(ctx, o->run[i].spa);
+    }
+    for (int i = 0; i < o->n_listed; i++) JS_FreeValue(ctx, o->listed[i]);
+    free(o->run), free(o->quad), free(o->listed);
+    memset(o, 0, sizeof *o);
+}
+static void keep_drop(JSContext *ctx, keep_slot *k) { // what it keeps, not the slot
+    if (!k->deps) return;
+    keep_bytes -= k->bytes;
+    JSPkrDeps *d = k->deps;
+    k->deps = NULL;
+    JS_PkrDepsFree(ctx, d);
+    keep_out_free(ctx, &k->out);
+    JS_FreeValue(ctx, k->key.camera), JS_FreeValue(ctx, k->key.blend);
+}
+static void keep_free(JSContext *ctx, keep_slot *k) {
+    keep_drop(ctx, k);
+    JSValue ct = k->ct;
+    memset(k, 0, sizeof *k);
+    k->ct = JS_UNDEFINED;
+    JS_FreeValue(ctx, ct);
+}
+static void keep_clear(JSContext *ctx) {
+    for (int i = 0; i < KEEP_SLOTS && keep_ready; i++) keep_free(ctx, &keeps[i]);
+}
+static keep_slot *keep_find(JSContext *ctx, JSValueConst ct) {
+    if (!keep_ready) {
+        for (int i = 0; i < KEEP_SLOTS; i++) keeps[i].ct = JS_UNDEFINED;
+        keep_ready = true;
+    }
+    uint32_t h = (uint32_t)((uintptr_t)JS_VALUE_GET_PTR(ct) >> 4) * 0x9E3779B1u >> 25;
+    keep_slot *spare = NULL;
+    for (int i = 0; i < KEEP_PROBE; i++) {
+        keep_slot *k = &keeps[(h + i) % KEEP_SLOTS];
+        if (same_obj(k->ct, ct)) return k;
+        if (!spare && JS_IsUndefined(k->ct)) spare = k;
+    }
+    if (spare) {
+        spare->ct = JS_DupValue(ctx, ct);
+        spare->wait = 2; // (one drawn just once isn't worth it)
+    }
+    return spare;
+}
+
+static bool mat_read(JSContext *ctx, JSValueConst tm, float out[6]) {
+    float *m = JS_IsObject(tm) ? mat_of(ctx, tm) : NULL;
+    if (m) memcpy(out, m, 6 * sizeof(float));
+    return m;
+}
+// What a drawing depends on besides its reads: the drawing context's fields and the matrices' contents.
+static bool keep_key_of(JSContext *ctx, JSValueConst dctx, JSValueConst parent, keep_key *k) {
+    memset(k, 0, sizeof *k);
+    JSValue cam = JS_PkrGet(ctx, TA, dctx, A_camera), a = JS_UNDEFINED, b = JS_UNDEFINED;
+    k->blend = JS_PkrGet(ctx, TA, dctx, A_blendMode);
+    k->camera = cam;
+    bool ok = JS_IsObject(cam) && !JS_IsException(k->blend) && !JS_IsObject(k->blend) && !gbool(ctx, dctx, A_useCanvas, &k->use_canvas);
+    if (ok) {
+        a = JS_PkrGet(ctx, TA, cam, A_matrix), b = JS_PkrGet(ctx, TA, cam, A_matrixCombined);
+        k->has_parent = JS_ToBool(ctx, parent);
+        ok = mat_read(ctx, a, k->matrix) && mat_read(ctx, b, k->combined) && (!k->has_parent || mat_read(ctx, parent, k->parent));
+    }
+    JS_FreeValue(ctx, a), JS_FreeValue(ctx, b);
+    JS_FreeValue(ctx, cam), JS_FreeValue(ctx, k->blend); // the context keeps them
+    return ok;
+}
+static bool keep_key_same(JSContext *ctx, const keep_key *a, const keep_key *b) {
+    return same_obj(a->camera, b->camera) && a->has_parent == b->has_parent && a->use_canvas == b->use_canvas &&
+           !memcmp(a->parent, b->parent, sizeof a->parent) && !memcmp(a->matrix, b->matrix, sizeof a->matrix) &&
+           !memcmp(a->combined, b->combined, sizeof a->combined) && JS_IsStrictEqual(ctx, a->blend, b->blend);
+}
+
+static int keep_replay(JSContext *ctx, const keep_out *o, JSValueConst camera, JSValueConst dctx) {
+    if (o->n_listed) {
+        JSValue r = list_push(ctx, camera, o->n_listed, (JSValueConst *)o->listed);
+        if (JS_IsException(r)) return -1;
+        JS_FreeValue(ctx, r);
+    }
+    const float *q = o->quad;
+    for (int i = 0; i < o->n_run; i++) {
+        const keep_run *r = &o->run[i];
+        for (int left = r->n; left > 0;) {
+            double datum, ic, per;
+            int n;
+            if (sset(ctx, r->ro, A_lighting, JS_NULL) || sset(ctx, r->ro, A_smoothPixelArt, JS_DupValue(ctx, r->spa)) ||
+                batch_begin(ctx, r->bh, dctx, r->tex, r->ro, &datum)) return -1;
+            float *v = batch_room(ctx, r->bh, &ic, &per, &n), d = (float)datum;
+            if (!v) return -1;
+            if (n > left) n = left;
+            memcpy(v, q, n * 28 * sizeof(float));
+            for (int k = 0; k < n * 4; k++) v[k * 7 + 4] = d;
+            if (batch_wrote(ctx, r->bh, dctx, ic, per, n)) return -1;
+            q += n * 28, left -= n;
+        }
+    }
+    st_keep_quads += o->n_quad;
+    return 0;
+}
+
+static bool keep_out_same(JSContext *ctx, const keep_out *a, const keep_out *b) {
+    if (a->n_run != b->n_run || a->n_quad != b->n_quad || a->n_listed != b->n_listed) return false;
+    for (int i = 0; i < a->n_run; i++) {
+        const keep_run *p = &a->run[i], *q = &b->run[i];
+        if (p->n != q->n || !same_obj(p->bh, q->bh) || !same_obj(p->tex, q->tex) || !same_obj(p->ro, q->ro) ||
+            !JS_IsStrictEqual(ctx, p->spa, q->spa)) return false;
+    }
+    for (int i = 0; i < a->n_quad * 28; i++) // (but for the texture unit)
+        if (i % 7 != 4 && memcmp(&a->quad[i], &b->quad[i], sizeof(float))) return false;
+    for (int i = 0; i < a->n_listed; i++)
+        if (!same_obj(a->listed[i], b->listed[i])) return false;
+    return true;
+}
+
+// The render step of containers.
+static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (!r_on || argc < 4) { JS_PkrRecFail(ctx); return JS_Call(ctx, FN[F_containerJS], this_val, argc, argv); }
+    if (ko || !keep_on || !JS_IsObject(argv[1]) || !JS_IsObject(argv[2])) return draw_container(ctx, this_val, argc, argv);
+    JSValueConst ct = argv[1], dctx = argv[2], parent = argv[3];
+    if (argc > 6) { // drawn by JS (not child_container): now and then one that is gone is let go
+        keep_slot *old = &keeps[keep_tick++ % KEEP_SLOTS];
+        if (keep_ready && !JS_IsUndefined(old->ct) && keep_tick - old->seen > KEEP_AGE) keep_free(ctx, old);
+    }
+    if (keep_trim != JS_IsFunction(ctx, trim_fn)) keep_clear(ctx), keep_trim = !keep_trim;
+    keep_slot *k = keep_find(ctx, ct);
+    if (!k) return draw_container(ctx, this_val, argc, argv);
+    k->seen = keep_tick;
+    keep_key key;
+    if (k->deps) {
+        if (keep_key_of(ctx, dctx, parent, &key) && keep_key_same(ctx, &key, &k->key) && JS_PkrDepsSame(ctx, k->deps)) {
+            st_keep_hit++, k->hits++;
+            if (keep_check) {
+                keep_out now = {0};
+                ko = &now;
+                JSValue r = draw_container(ctx, this_val, argc, argv);
+                ko = NULL;
+                if (!keep_out_same(ctx, &now, &k->out)) st_keep_wrong++;
+                keep_out_free(ctx, &now);
+                return r;
+            }
+            return keep_replay(ctx, &k->out, k->key.camera, dctx) ? JS_EXCEPTION : JS_UNDEFINED;
+        }
+        st_keep_changed++;
+        k->fails = k->hits >= 30 ? 0 : k->fails < 6 ? k->fails + 1 : 6;
+        k->wait = 1 << k->fails;
+        keep_drop(ctx, k);
+    }
+    if (k->wait > 0) { k->wait--; return draw_container(ctx, this_val, argc, argv); }
+    if (!keep_key_of(ctx, dctx, parent, &key) || JS_PkrRecStart(ctx, dctx)) return draw_container(ctx, this_val, argc, argv);
+    keep_out out = {0};
+    ko = &out;
+    JSValue ret = draw_container(ctx, this_val, argc, argv);
+    ko = NULL;
+    k->deps = JS_PkrRecStop(ctx);
+    size_t bytes = k->deps ? JS_PkrDepsSize(k->deps) + out.max_quad * 28 * sizeof(float) : 0;
+    if (!k->deps || JS_IsException(ret) || keep_bytes + bytes > KEEP_BYTES) {
+        st_keep_fail++;
+        k->fails = k->fails < 6 ? k->fails + 1 : 6; // (a text drawn anew, a class seen for the first time)
+        k->wait = 1 << k->fails;
+        JS_PkrDepsFree(ctx, k->deps);
+        k->deps = NULL;
+        keep_out_free(ctx, &out);
+        return ret;
+    }
+    st_keep_rec++;
+    k->out = out;
+    k->key = key;
+    JS_DupValue(ctx, key.camera), JS_DupValue(ctx, key.blend);
+    k->bytes = bytes;
+    keep_bytes += bytes;
+    k->hits = 0;
     return ret;
 }
 
@@ -1916,6 +2247,7 @@ static const char *const d_names[D_COUNT] = {
     "stencilOp", "stencilMask", "pixelStorei", "bindVertexArray", "bindTexture", "drawElements",
 };
 static JSAtom DA[D_COUNT];
+static JSPkrTable *TD;
 enum { DF_beginDraw, DF_update, DF_unbindTexture, DF_bindUnits, DF_tuBind, DF_vaoBind, DF_programBind,
        DF_processRequest, DF_mapEach, DF_COUNT };
 static const char *const df_names[DF_COUNT] = {
@@ -1942,7 +2274,7 @@ static double st_draws_native, st_draws_js;
 #define K_TRIANGLE_STRIP 0x0005
 #define K_UNSIGNED_SHORT 0x1403
 
-static JSValue dget(JSContext *ctx, JSValueConst o, int a) { return JS_GetProperty(ctx, o, DA[a]); }
+static JSValue dget(JSContext *ctx, JSValueConst o, int a) { return JS_PkrGet(ctx, TD, o, a); }
 // o[name]() for its effects.
 static int dcall(JSContext *ctx, JSValueConst o, int a) {
     JSValue f = dget(ctx, o, a);
@@ -1956,7 +2288,7 @@ static int dcall(JSContext *ctx, JSValueConst o, int a) {
 
 // gl[name](...args)
 static int glc(JSContext *ctx, JSValueConst gl, int a, int argc, JSValueConst *argv) {
-    JSValue f = JS_GetProperty(ctx, gl, DA[a]);
+    JSValue f = JS_PkrGet(ctx, TD, gl, a);
     if (JS_IsException(f)) return -1;
     JSValue r = JS_Call(ctx, f, gl, argc, argv);
     JS_FreeValue(ctx, f);
@@ -1979,7 +2311,7 @@ static int diff_set(JSContext *ctx, JSValueConst cur, int a, JSValueConst v) {
     if (JS_IsException(c)) return -1;
     bool d = !JS_IsStrictEqual(ctx, v, c);
     JS_FreeValue(ctx, c);
-    if (d && JS_SetProperty(ctx, cur, DA[a], JS_DupValue(ctx, v)) < 0) return -1;
+    if (d && JS_PkrSet(ctx, TD, cur, a, JS_DupValue(ctx, v)) < 0) return -1;
     return d;
 }
 
@@ -2006,11 +2338,11 @@ static int diff_parts(JSContext *ctx, JSValueConst cur, int a, JSValueConst v, i
     JSValue nv = f ? JS_NewObject(ctx) : JS_NewArray(ctx);
     if (JS_IsException(nv)) return -1;
     for (int k = 0; k < n; k++) {
-        int r = f ? JS_SetProperty(ctx, nv, DA[f[k]], JS_DupValue(ctx, out[k]))
+        int r = f ? JS_PkrSet(ctx, TD, nv, f[k], JS_DupValue(ctx, out[k]))
                   : JS_SetPropertyUint32(ctx, nv, (uint32_t)k, JS_DupValue(ctx, out[k]));
         if (r < 0) { JS_FreeValue(ctx, nv); return -1; }
     }
-    return JS_SetProperty(ctx, cur, DA[a], nv) < 0 ? -1 : 1;
+    return JS_PkrSet(ctx, TD, cur, a, nv) < 0 ? -1 : 1;
 }
 
 // One step of an update: s[a] (skipped when undefined, if `opt`), compared with cur[a] and set.
@@ -2460,6 +2792,7 @@ static JSValue js_p4_draw_setup(JSContext *ctx, JSValueConst this_val, int argc,
         }
     }
     for (int i = 0; i < D_COUNT; i++) DA[i] = JS_NewAtom(ctx, d_names[i]);
+    if (!TD && !(TD = JS_PkrNewTable(ctx, DA, D_COUNT))) return JS_EXCEPTION;
     d_ready = true;
     return JS_UNDEFINED;
 }
@@ -2501,6 +2834,7 @@ static const char *const b_names[B_COUNT] = {
 #undef X
 };
 static JSAtom BT[B_COUNT], b_mainres;
+static JSPkrTable *TB;
 // Phaser's functions (js/fastpath4.js "flushes"), and the native ones standing in for them.
 #define BF(X) \
     X(run) X(pushCurrentBatchEntry) X(finalizeTextureCount) X(getCurrentProgramSuite) X(setupUniforms) \
@@ -2523,8 +2857,8 @@ static JSValue BFN[BF_COUNT], BNF[BF_NATIVE], b_str_texture, b_str_texcount;
 static bool b_ready;
 static double st_flushes, st_flush_draws, st_suite_last, st_suite_kept, st_suite_js;
 
-static JSValue bget(JSContext *ctx, JSValueConst o, int a) { return JS_GetProperty(ctx, o, BT[a]); }
-static int bset(JSContext *ctx, JSValueConst o, int a, JSValue v) { return JS_SetProperty(ctx, o, BT[a], v) < 0 ? -1 : 0; }
+static JSValue bget(JSContext *ctx, JSValueConst o, int a) { return JS_PkrGet(ctx, TB, o, a); }
+static int bset(JSContext *ctx, JSValueConst o, int a, JSValue v) { return JS_PkrSet(ctx, TB, o, a, v) < 0 ? -1 : 0; }
 static int bnum(JSContext *ctx, JSValueConst o, int a, double *out) {
     JSValue v = bget(ctx, o, a);
     if (JS_IsException(v)) return -1;
@@ -3108,6 +3442,7 @@ static JSValue js_p4_flush_setup(JSContext *ctx, JSValueConst this_val, int argc
         }
     }
     for (int i = 0; i < B_COUNT; i++) BT[i] = JS_NewAtom(ctx, b_names[i]);
+    if (!TB && !(TB = JS_PkrNewTable(ctx, BT, B_COUNT))) return JS_EXCEPTION;
     b_mainres = JS_NewAtom(ctx, "uMainResolution[0]");
     b_str_texture = JS_NewString(ctx, "TEXTURE"), b_str_texcount = JS_NewString(ctx, "TexCount");
     JSValue out = JS_NewObject(ctx);
@@ -3117,6 +3452,16 @@ static JSValue js_p4_flush_setup(JSContext *ctx, JSValueConst this_val, int argc
     }
     b_ready = true;
     return out;
+}
+
+// Since the last call: containers reused and the quads they gave per frame, how many had changed, memory.
+void fastpath4_keep_text(char *out, size_t n, int frames) {
+    static double hit, quads, changed;
+    *out = 0;
+    if (st_keep_hit > hit && frames > 0)
+        snprintf(out, n, ", reused %.0f quads in %.1f containers/frame (%.0f changed, %zu KB)", (st_keep_quads - quads) / frames,
+                 (st_keep_hit - hit) / frames, st_keep_changed - changed, keep_bytes >> 10);
+    hit = st_keep_hit, quads = st_keep_quads, changed = st_keep_changed;
 }
 
 static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -3135,6 +3480,14 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
     JS_SetPropertyStr(ctx, o, "batchCalls", JS_NewFloat64(ctx, st_batch));
     JS_SetPropertyStr(ctx, o, "trimmed", JS_NewFloat64(ctx, st_trim));
+    JS_SetPropertyStr(ctx, o, "keepHits", JS_NewFloat64(ctx, st_keep_hit));
+    JS_SetPropertyStr(ctx, o, "keepQuads", JS_NewFloat64(ctx, st_keep_quads));
+    JS_SetPropertyStr(ctx, o, "keepRecorded", JS_NewFloat64(ctx, st_keep_rec));
+    JS_SetPropertyStr(ctx, o, "keepFailed", JS_NewFloat64(ctx, st_keep_fail));
+    JS_SetPropertyStr(ctx, o, "keepWrong", JS_NewFloat64(ctx, st_keep_wrong));
+    JS_SetPropertyStr(ctx, o, "keepChanged", JS_NewFloat64(ctx, st_keep_changed));
+    JS_SetPropertyStr(ctx, o, "keepBytes", JS_NewFloat64(ctx, (double)keep_bytes));
+    JS_SetPropertyStr(ctx, o, "layoutChanges", JS_NewFloat64(ctx, JS_PkrEpoch(ctx)));
     JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
     JS_SetPropertyStr(ctx, o, "flushes", JS_NewFloat64(ctx, st_flushes));
     JS_SetPropertyStr(ctx, o, "flushDraws", JS_NewFloat64(ctx, st_flush_draws));
@@ -3148,6 +3501,12 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
 static JSValue js_p4_render_enable(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     r_on = r_ready && argc > 0 && JS_ToBool(ctx, argv[0]);
+    if (argc > 1) { // containers kept (off: PKR_FP4_keep=0), or 2: checked
+        int32_t v = 0;
+        JS_ToInt32(ctx, &v, argv[1]);
+        keep_on = v != 0 && !g_cfg.no_keep_draw, keep_check = v == 2;
+        if (!keep_on) keep_clear(ctx);
+    }
     return JS_NewBool(ctx, r_on);
 }
 
@@ -3159,6 +3518,7 @@ static JSValue js_p4_render_setup(JSContext *ctx, JSValueConst this_val, int arg
     if (r_ready) return JS_ThrowTypeError(ctx, "p4RenderSetup: once");
     if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "p4RenderSetup: options");
     for (int i = 0; i < A_COUNT; i++) AT[i] = JS_NewAtom(ctx, a_names[i]);
+    if (!TA && !(TA = JS_PkrNewTable(ctx, AT, A_COUNT))) return JS_EXCEPTION;
     for (int i = 0; i < F_COUNT; i++) {
         FN[i] = JS_GetPropertyStr(ctx, argv[0], f_names[i]);
         if (!JS_IsFunction(ctx, FN[i])) {

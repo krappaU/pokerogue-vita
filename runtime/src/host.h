@@ -38,6 +38,7 @@ typedef struct {
     bool no_shader_fix;      // config.txt shaderfix=0 (debug builds): the game's shaders without js/webgl.js's rewrites
     bool no_precompile;      // config.txt precompile=0 (debug builds): shader variants only built when first drawn
     bool no_gamefix;         // config.txt gamefix=0: the game's code without gamefix.c's rewrites
+    bool no_keep_draw;       // config.txt keepdraw=0 (debug builds): containers drawn anew every frame (fastpath4.c)
     int profile_rate;        // JS operations between samples (config.txt profile_rate=N; 0: QuickJS's 10000)
     double sample_ms;        // at most one sample per this many ms, so samples follow time rather than
                              // operation counts (config.txt sample_ms=1; 0: every check)
@@ -226,6 +227,7 @@ void gl_texture_pools(size_t bytes[GL_POOLS], size_t largest_out[3]); // Vita: t
 void canvas_register(JSContext *ctx, JSValue native);    // canvas2d.c
 void fastpath_register(JSContext *ctx, JSValue native);  // fastpath.c
 void fastpath4_register(JSContext *ctx, JSValue native); // fastpath4.c
+void fastpath4_keep_text(char *out, size_t n, int frames); // for the [perf] line: containers reused since the last
 void audio_init(void);                                    // audio.c: decoder thread + output
 void audio_register(JSContext *ctx, JSValue native);      // audio.c: __native.audio*
 void savecrypt_register(JSContext *ctx, JSValue native);  // savecrypt.c: __native.aesEncrypt/aesDecrypt

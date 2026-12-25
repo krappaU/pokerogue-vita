@@ -577,11 +577,13 @@ static void perf_add(double js_ms) {
     if (restores) snprintf(glx, sizeof glx, ", %d textures re-uploaded", restores);
     // Sampled frames (debug builds on the Vita): how long the GPU took for one frame.
     if (gpu_n) snprintf(gpu, sizeof gpu, " | GPU %.1f ms/frame (max %.0f, %d frames)", gpu_avg, gpu_max, gpu_n);
+    char kept[96];
+    fastpath4_keep_text(kept, sizeof kept, perf_n);
     host_log("[perf] %.1f fps | JS per frame: avg %.2f ms, p50 %.2f, p95 %.2f, max %.2f%s | draw %.1f, swap %.1f, after %.1f ms | "
-             "in GL draw calls %.1f ms/frame (max %.0f), %d calls/frame%s%s%s | net: %s | %s | %s%st=%.1f s",
+             "in GL draw calls %.1f ms/frame (max %.0f), %d calls/frame%s%s%s%s | net: %s | %s | %s%st=%.1f s",
              perf_n / secs, sum / perf_n, perf_js[perf_n / 2], perf_js[perf_n * 95 / 100], perf_js[perf_n - 1], gc,
              perf_draw_ms / perf_n, perf_swap_ms / perf_n, perf_after_ms / perf_n, gl_total / perf_n, gl_max, draws / perf_n,
-             glx, gpu, other, net, dec, perf_tag, perf_tag[0] ? ", " : "", (host_now_ms() - t_main_start) / 1000.0);
+             glx, kept, gpu, other, net, dec, perf_tag, perf_tag[0] ? ", " : "", (host_now_ms() - t_main_start) / 1000.0);
     perf_gc = 0;
     perf_gc_max = 0;
     perf_swap_ms = perf_after_ms = perf_draw_ms = 0;
@@ -947,6 +949,8 @@ static void save_screenshot(const char *path) {
 //   gpuprofile=1                    every 10 s, GPU time per shader program for one frame ([gpu] lines)
 //   shaderfix=0                     the game's shaders as they are, without js/webgl.js's rewrites (to compare)
 //   precompile=0                    shader variants built only when first drawn, not ahead (to compare)
+//   keepdraw=0                      parts of the screen whose objects didn't change are drawn anew every
+//                                   frame, not from what they gave last time (to compare)
 //   bench=shaders                   dev builds: the shader benchmark (bench/) instead of the game; its log
 //                                   goes to the log server by itself, marked "shader benchmark" (also a
 //                                   mode of the start screen)
@@ -954,7 +958,7 @@ static void save_screenshot(const char *path) {
 //                                   user:password@ if it needs them); proxy=off: none. Without the
 //                                   key, the proxy set in the console's Wi-Fi settings, if any
 // Debug builds' start screen switches gamefix, shaderfix, precompile, sample, hud, gpuprofile,
-// plainshaders and nettrace, writing them here.
+// plainshaders, keepdraw and nettrace, writing them here.
 // Dev builds only (devtools.c):
 //   devserver=https://host/         log server for log upload (tools/devserver), devkey=<its key>
 //   devbuilds=off|<url>             test builds: off, or another build.json than the dev-build release
@@ -1089,6 +1093,8 @@ static void load_config_file(void) {
             g_cfg.interrupt_after_s = atoi(v);
         } else if (!strcmp(k, "hud")) {
             g_cfg.hud = atoi(v) != 0;
+        } else if (!strcmp(k, "keepdraw")) {
+            g_cfg.no_keep_draw = atoi(v) == 0;
         } else if (!strcmp(k, "sample")) {
             g_cfg.sample = atoi(v) != 0;
         } else if (!strcmp(k, "profile_rate")) {

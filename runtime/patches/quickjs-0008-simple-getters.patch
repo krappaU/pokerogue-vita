@@ -1,0 +1,99 @@
+A getter that only returns a field of `this` (get x() { return this._x }, or this.a.b) is read
+without calling it. Phaser keeps rotation, scale, origin and scroll behind such getters: the native
+render paths read seven of them for every image drawn, each a whole JS call. Only plain data
+properties are followed; anything else on the way is left to the call, before anything has run.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -868,6 +868,7 @@
+     uint8_t super_allowed : 1;
+     uint8_t arguments_allowed : 1;
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
++    uint8_t pkr_getter; /* PKR: 0 not looked at, 1 no, else 2 + offset of a simple getter's first get_field */
+     /* XXX: 5 bits available */
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+@@ -9122,6 +9123,71 @@
+     return 0;
+ }
+ 
++/* PKR: a getter that only returns a field of this (get x() { return this._x }, or this.a.b), read
++   without calling it. Only plain data properties on the way: anything else (another getter, a proxy,
++   a missing or null object) is left to the call, before anything was run. false: call it. */
++static no_inline int pkr_getter_scan(JSFunctionBytecode *b)
++{
++    const uint8_t *c = b->byte_code_buf, *end = c + b->byte_code_len;
++    int n = 0, start;
++    if (b->func_kind != JS_FUNC_NORMAL || b->is_derived_class_constructor)
++        return 1;
++    if (c < end && *c == OP_push_this)
++        c++;
++    else
++        return 1;
++    /* this kept in the first local, and read back */
++    if (c < end && *c == OP_set_loc0)
++        c++;
++    else if (c + 1 < end && c[0] == OP_put_loc0 && c[1] == OP_get_loc0)
++        c += 2;
++    start = c - b->byte_code_buf;
++    while (c + 5 < end && *c == OP_get_field)
++        c += 5, n++;
++    if (n < 1 || n > 4 || *c != OP_return || start > 3)
++        return 1;
++    return 2 + start;
++}
++
++static bool pkr_simple_getter(JSObject *fn, JSValueConst this_obj, JSValue *pval)
++{
++    JSFunctionBytecode *b;
++    const uint8_t *c;
++    JSValue v;
++
++    if (fn->class_id != JS_CLASS_BYTECODE_FUNCTION)
++        return false;
++    b = fn->u.func.function_bytecode;
++    if (unlikely(!b->pkr_getter))
++        b->pkr_getter = pkr_getter_scan(b);
++    if (b->pkr_getter == 1)
++        return false;
++    v = unsafe_unconst(this_obj);
++    for (c = b->byte_code_buf + b->pkr_getter - 2; *c == OP_get_field; c += 5) {
++        JSObject *p;
++        JSProperty *pr;
++        JSShapeProperty *prs;
++        JSAtom atom = get_u32(c + 1);
++        if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
++            return false;
++        for (p = JS_VALUE_GET_OBJ(v);;) {
++            prs = find_own_property(&pr, p, atom);
++            if (prs)
++                break;
++            if (p->is_exotic)
++                return false;
++            p = p->shape->proto;
++            if (!p)
++                return false;
++        }
++        if (prs->flags & JS_PROP_TMASK)
++            return false;
++        v = pr->u.value;
++    }
++    *pval = js_dup(v);
++    return true;
++}
++
+ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                                       JSAtom prop, JSValueConst this_obj,
+                                       bool throw_ref_error)
+@@ -9190,7 +9256,10 @@
+                     if (unlikely(!pr->u.getset.getter)) {
+                         return JS_UNDEFINED;
+                     } else {
+-                        JSValue func = JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter);
++                        JSValue func, val; /* PKR */
++                        if (pkr_simple_getter(pr->u.getset.getter, this_obj, &val))
++                            return val;
++                        func = JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter);
+                         /* Note: the field could be removed in the getter */
+                         func = js_dup(func);
+                         return JS_CallFree(ctx, func, this_obj, 0, NULL);

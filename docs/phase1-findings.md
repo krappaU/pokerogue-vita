@@ -2853,3 +2853,30 @@ The other three fixes for log322's black first battle frame:
 - The game's new setting "On-Demand BGM Loading" (`bgmStreaming`, 1.12.3.1) does nothing here:
   audio-manager's canStreamBgm also needs `AudioDecoder`, which the runtime doesn't have, so both ways
   a track is fetched when it is first played (loadBgm) and streamed by the runtime's own mixer.
+
+### Unchanged parts of the screen reused (runtime 1.4.4, game 1.12.3.3, desktop, 2026-12-25)
+- Sampled in the double battle above: about half of the render's time is QuickJS looking up properties
+  (JS_GetPropertyInternal 36%, find_own_property 7%). Three steps, the last one doing most:
+  1. A getter that only returns `this._x` or `this.a.b` is read without a call
+     (`patches/quickjs-0008`): 64 -> 44 ns a read, the live render ~1%.
+  2. The native render paths read properties through tables that remember the place per shape
+     (`patches/quickjs-0009`, JS_PkrGet): getters 17-25 -> 6-7 ns, missing ones 15-23 -> 6-9 ns; the
+     render 4-5%.
+  3. Containers kept (`src/fastpath4.c` js_p4_container): while a container is drawn, every property
+     read for it is recorded with its value. In later frames, if all of them still hold the same, its
+     quads go to the batch as they were, without visiting its children. A change of layout of a
+     prototype or an unhashed object that a recording relies on makes all of them void. Containers that
+     keep changing are tried less and less often (up to every 64th frame). Not kept: what runs the
+     game's own JS while drawing (the `field` container's Pokemon and arena).
+- Command menu: ~5 containers and ~125 quads a frame reused, 140-240 KB held (at most 1.5 MB).
+- Render of the frozen battle, draw and buffer calls off, back to back, old and new in turn (p10):
+  867/854/853/834 -> 536/512/512/515 us (-40%). The running battle at 60 fps, whole render with GL (p50 of 400
+  frames): menu 2.69/2.57 -> 2.04/2.08 ms, through a turn 2.86/2.62 -> 2.37/2.08 ms (-20%). Not measured
+  on the console yet.
+- Checked: compare mode (`__rt.fastpath4.keep(2)`: draw all the same and compare)
+  over 3000 frames of battle, menus and party screen: 0 of ~24,000 reuses differ. tests/phaser4: 52
+  kinds of change each seen, GL calls the same as Phaser's, also with batches of 7. The recorder fuzzed
+  outside the app (12 seeds, 178,000 changes after which it said "the same"): 0 wrong; it had found
+  one bug before (an array whose `length` was raised has fewer stored elements than its length).
+- The `[perf]` line says `reused Q quads in C containers/frame (N changed, K KB)`. Off: `keepdraw=0` in
+  config.txt or the dev start screen, or localStorage PKR_FP4_keep=0.

@@ -111,7 +111,8 @@
   const TM = GO.Components.TransformMatrix.prototype, CamP = P.Cameras.Scene2D.Camera.prototype;
   const BaseCamP = P.Cameras.Scene2D.BaseCamera.prototype, GOP = GO.GameObject.prototype;
   const ContainerP = GO.Container.prototype;
-  let renderOn = false;
+  let renderOn = false, keepOn = true; // containers kept (src/fastpath4.c); PKR_FP4_keep=0: each drawn anew every frame
+  try { keepOn = g.localStorage.getItem("PKR_FP4_keep") !== "0"; } catch (e) { /* on */ }
 
   // 6. Texts (Phaser 3.90's fast path 4, js/fastpath.js; Phaser 4's Text.updateText is the same
   //    code): Phaser measures, wraps, draws and uploads a text's canvas on every change (setText,
@@ -490,10 +491,16 @@
     // Phaser's: the native container can pass it the multipliers (1), or, a container's (Phaser's
     // AlphaSingle and Container.setScrollFactor), set them without calling those (2), or, with
     // AlphaSingle and ScrollFactor (nine-slices), pass them (3). src/fastpath4.c proto_fast.
+    // A text whose sizes are behind installTexts' accessors, and whose origin is Phaser's (4: as 1).
+    const originGets = ["displayOriginX", "displayOriginY"].map((k) => getterOf(C.Origin, k) || (C.Origin[k] && C.Origin[k].get));
+    const originOk = shape(originGets[0]) === "4271f35e" && shape(originGets[1]) === "4371f4f1";
+    const ourText = (p) => !!TP && TP._pkrLazy === true && (p === TP || TP.isPrototypeOf(p)) && originOk &&
+      getterOf(p, "displayOriginX") === originGets[0] && getterOf(p, "displayOriginY") === originGets[1] &&
+      sizeKeys.every((k) => getterOf(p, k) === getterOf(TP, k));
     const protoOk = (p) => {
       if (p.renderWebGLStep !== C.RenderSteps.renderWebGLStep) return 0;
       if (corners.every((k, i) => cornerGets[i] && getterOf(p, k) === cornerGets[i]) &&
-        p.setAlpha === C.Alpha.setAlpha && p.setScrollFactor === C.ScrollFactor.setScrollFactor) return 1;
+        p.setAlpha === C.Alpha.setAlpha && p.setScrollFactor === C.ScrollFactor.setScrollFactor) return ourText(p) ? 4 : 1;
       if ((p === ContainerP || ContainerP.isPrototypeOf(p)) && !(corners[0] in p) && getterOf(p, "alpha") === AS.alpha.get &&
         setterOf(p, "alpha") === AS.alpha.set && p.setAlpha === AS.setAlpha && p.setScrollFactor === ctSetScrollFactor) return 2;
       if (!(corners[0] in p) && getterOf(p, "alpha") === AS.alpha.get && setterOf(p, "alpha") === AS.alpha.set &&
@@ -508,6 +515,7 @@
       imageRender: GO.Image.prototype.renderWebGL, textRender: textRenderJS, containerJS: ContainerP.renderWebGL,
       renderStep: C.RenderSteps.renderWebGLStep, protoOk, nineJS: GO.NineSlice.prototype.renderWebGL,
       btJS: GO.BitmapText.prototype.renderWebGL, textLazy, textDraw,
+      getTextBounds: GO.BitmapText.prototype.getTextBounds,
     };
     // (getTintAppendFloatAlpha has no property names to check: its result is checked instead.)
     const tintOk = W.Utils.getTintAppendFloatAlpha(0x123456, 0.5) === 0x7f123456;
@@ -525,6 +533,7 @@
       [AS.setAlpha, "1c6d7117", "AlphaSingle.setAlpha"], [AS.alpha.set, "bf1acdd6", "AlphaSingle.alpha"], [AS.alpha.get, "d8816112", "AlphaSingle.alpha get"],
       [ctSetScrollFactor, "2c57683c", "Container.setScrollFactor"],
       [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [fns.btJS, "65565fca", "BitmapTextWebGLRenderer"],
+      [fns.getTextBounds, "47ad662b", "BitmapText.getTextBounds"],
       [GO.GetCalcMatrix, "d88b99f5", "GetCalcMatrix"], [TM.copyFrom, "9186664b", "TransformMatrix.copyFrom"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
       [TM.copyWithScrollFactorFrom, "422a589f", "TransformMatrix.copyWithScrollFactorFrom"], [TM.multiply, "2b86ece6", "TransformMatrix.multiply"],
       [TM.applyITRS, "e28ec83f", "TransformMatrix.applyITRS"], [TM.setQuad, "97d88441", "TransformMatrix.setQuad"],
@@ -1712,13 +1721,14 @@
   rt.fastpath4 = {
     groups,
     get on() { return on; },
+    keep(v) { keepOn = v; N.p4RenderEnable(on && renderOn, +v); }, // containers kept: 1, 0, or 2: drawn all the same and compared
     // Installs (true) or removes (false) all of them; tests switch them per frame.
     set(v) {
       on = !!v;
       textsOn = on;
       inputEpoch++; // group 13's sets: rebuilt from the arrays
       for (const gr of groups) for (const [o, k, orig, fast] of gr.swaps) o[k] = on ? fast : orig;
-      if (renderOn) N.p4RenderEnable(on);
+      if (renderOn) N.p4RenderEnable(on, +keepOn);
       if (trimFn) N.p4TrimSetup(on ? trimFn : null);
     },
   };

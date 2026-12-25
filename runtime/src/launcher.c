@@ -47,12 +47,13 @@ static const toggle toggles[] = {
     {"Debug line (hud)", "hud", &g_cfg.hud, false},
     {"GPU profile (gpuprofile)", "gpuprofile", &g_cfg.gpu_profile, false},
     {"Plain shaders (measuring)", "plainshaders", &g_cfg.plain_shaders, false},
+    {"Reuse drawing (keepdraw)", "keepdraw", &g_cfg.no_keep_draw, true},
     {"API headers (nettrace)", "nettrace", &g_cfg.net_trace, false},
 #endif
 };
 #define N_TOGGLES (int)(sizeof toggles / sizeof toggles[0])
 static bool toggle_on(int i) { return *toggles[i].v != toggles[i].inverted; }
-#define TOG_H 22 // nine toggles and four modes still fit the 544-pixel screen
+#define TOG_H 22 // ten toggles and four modes still fit the 544-pixel screen
 #define TOG_GAP 4
 #define TOG_W ((BOX_W - 10) / 2)
 static int tog_y0(int n) { return box_y(n, n, N_TOGGLES) + 8; }

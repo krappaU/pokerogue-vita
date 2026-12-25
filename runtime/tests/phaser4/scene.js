@@ -266,6 +266,8 @@ async function run() {
   const e = gl.getError();
   report("phaser4: no GL errors while rendering", e === 0, e ? "0x" + e.toString(16) : "");
 
+  // (Counted with every container drawn: kept ones, below, submit nothing anew.)
+  fp.keep(0);
   // The native paths ran: objects drawn with Phaser's batch handler and with the test's own, container
   // children passed the multipliers, and others (nine-slices, text in a container...) Phaser's way.
   const s0 = globalThis.__native.p4RenderStats();
@@ -292,6 +294,7 @@ async function run() {
   // compares the GL calls with Phaser's.
   report("phaser4: batch flushes made natively", groups.includes("flushes") && d.flushes >= 12 && d.flushDraws >= d.flushes && d.suiteJS === 0 && d.suiteLast + d.suiteKept >= 12,
     JSON.stringify({ flushes: d.flushes, draws: d.flushDraws, last: d.suiteLast, kept: d.suiteKept, js: d.suiteJS }));
+  fp.keep(1);
   // The same configurations in turn, native and Phaser's: the same program, and Phaser's own records
   // (the additions in place, _lastSuite) as its code leaves them.
   {
@@ -906,6 +909,83 @@ async function run() {
   }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
+  // Containers kept (src/fastpath4.c): drawn from what they gave last time while everything read for them
+  // is the same. Every kind of change must be seen, and what is reused must be what drawing gives.
+  {
+    const scene = game.scene.getScene("test"), N = globalThis.__native, st = () => N.p4RenderStats(), bad = [];
+    const root = scene.add.container(300, 330), inner = scene.add.container(10, 5), deep = scene.add.container(4, 4);
+    const img = scene.add.image(0, 0, "atlas", "f1"), spr = scene.add.sprite(20, 0, "atlas2", "g1"), far = scene.add.image(50, 0, "atlas", "f2");
+    const txt = scene.add.text(0, 20, "kept", { fontSize: "12px" }), bmp = scene.add.bitmapText(60, 20, "rf", "x12", 8);
+    const nine = scene.add.nineslice(100, 20, "atlas", "panel", 40, 20, 4, 4, 4, 4), hidden = scene.add.image(0, 40, "atlas", "f3").setVisible(false);
+    root.add([img, inner, txt, bmp, nine, hidden]);
+    inner.add([spr, deep]);
+    deep.add(far);
+    const r = game.renderer, frame = () => { r.preRender(); game.scene.render(r); r.postRender(); };
+    // Drawn until it is kept again: the hits of a frame rise to what they are on a still scene.
+    const others = scene.children.list.filter((o) => o !== root && o.visible);
+    const settle = () => {
+      fp.keep(1);
+      let ok = false;
+      for (let i = 0; i < 150 && !ok; i++) { const a = st(); frame(); const b = st(); ok = b.keepHits === a.keepHits + 1 && b.native === a.native && b.bitmapText === a.bitmapText && b.keepQuads > a.keepQuads; }
+      fp.keep(2); // from here: drawn all the same, and compared
+      return ok;
+    };
+    for (const o of others) o.visible = false;
+    const P = Phaser.GameObjects.Image.prototype, wr = Phaser.GameObjects.GameObject.prototype;
+    const f1 = img.frame, scroll = scene.cameras.main;
+    const changes = {
+      x: () => { img.x += 3; }, y: () => { far.y -= 2; }, "container x": () => { deep.x++; }, "root y": () => { root.y++; }, scale: () => spr.setScale(1.5, 0.5),
+      angle: () => img.setAngle(30), "container angle": () => inner.setAngle(10), alpha: () => far.setAlpha(0.5), "corner alpha": () => { spr.alphaTopLeft = 0.2; },
+      "container alpha": () => inner.setAlpha(0.7), "root alpha": () => { root.alpha = 0.9; }, tint: () => img.setTint(0xff0000), "tint corner": () => { img.tintTopRight = 0x00ff00; },
+      "tint mode": () => img.setTintMode(Phaser.TintModes.FILL), frame: () => spr.setFrame("g2"), texture: () => spr.setTexture("atlas", "f4"), "frame uv": () => { img.frame.u0 += 0.01; },
+      flip: () => { img.flipX = true; }, origin: () => far.setOrigin(0), hide: () => { spr.visible = false; }, show: () => { hidden.visible = true; }, "camera filter": () => { far.cameraFilter = 1 | scroll.id; },
+      "camera filter back": () => { far.cameraFilter = 0; }, "scroll factor": () => img.setScrollFactor(0.5), "container scroll factor": () => inner.setScrollFactor(0.5), scroll: () => scroll.setScroll(6, 3),
+      zoom: () => scroll.setZoom(1.25), "zoom back": () => scroll.setZoom(1), text: () => txt.setText("changed"), "text colour": () => txt.setColor("#ff0000"), "bitmap text": () => bmp.setText("x345"),
+      "bitmap size": () => bmp.setFontSize(16), "character tint": () => bmp.setCharacterTint(0, 1, true, 0x00ff00), "drop shadow": () => bmp.setDropShadow(1, 1, 0, 0.5), "nine-slice size": () => nine.setSize(60, 24),
+      "nine-slice tint": () => nine.setTint(0x88ff88), add: () => deep.add(scene.add.image(9, 9, "atlas", "f6")), order: () => root.bringToTop(img), swap: () => inner.swap(spr, deep),
+      splice: () => { root.list.splice(1, 1, root.list[1], new Phaser.GameObjects.Image(scene, 70, 40, "atlas", "f7")); }, "a hole in the list": () => { delete deep.list[5]; deep.list.length = 2; deep.list[1] = far; deep.list[0] = new Phaser.GameObjects.Image(scene, 5, 5, "atlas", "f0"); },
+      remove: () => root.remove(nine), "own render step": () => img.addRenderStep((ren, o, ctx, m) => {}, 0), "step gone": () => { img._renderSteps.shift(); },
+      "own accessor": () => { Object.defineProperty(far, "x", { get: () => 12, set() {}, configurable: true }); }, "accessor gone": () => { delete far.x; far.x = 7; },
+      "own willRender": () => { spr.willRender = () => false; }, "prototype willRender": () => { P.willRender = function (c) { return this !== far && wr.willRender.call(this, c); }; },
+      "prototype back": () => { delete P.willRender; delete spr.willRender; spr.visible = true; }, "blend mode": () => far.setBlendMode(1), "blend mode back": () => far.setBlendMode(0), destroy: () => far.destroy(),
+    };
+    if (!settle()) bad.push("never kept");
+    let seen = 0;
+    for (const k in changes) {
+      const a = st();
+      changes[k]();
+      frame();
+      const b = st();
+      // (these can't be kept while they last: they run code, or change the drawing context)
+      const kept = settle(), code = ["own render step", "own accessor", "own willRender", "prototype willRender", "blend mode"].includes(k);
+      const c = st();
+      if (b.keepChanged === a.keepChanged && !/ gone$| back$/.test(k)) bad.push(k + ": not seen");
+      else seen++;
+      if (c.keepWrong !== a.keepWrong) bad.push(k + ": drawn otherwise");
+      if (kept === code) bad.push(k + (kept ? ": kept" : ": not kept again"));
+    }
+    img.frame = f1;
+    f1.u0 -= 0.01;
+    // Reused for real: nothing submitted, the same GL calls (the probe) also when batches fill up within one.
+    settle();
+    fp.keep(1);
+    const s0 = st();
+    frame();
+    const s1 = st();
+    if (s1.native !== s0.native || s1.keepQuads - s0.keepQuads < 8) bad.push("not reused: " + (s1.native - s0.native) + " submitted, " + (s1.keepQuads - s0.keepQuads) + " quads");
+    for (const o of others) o.visible = true;
+    report("phaser4: containers kept while nothing they draw changes", !bad.length && seen > 40, bad.join("; ") || seen + " changes, " + s1.keepWrong + " drawn otherwise");
+    const bh = r.renderNodes.getNode("BatchHandlerQuad"), per = bh.instancesPerBatch;
+    for (const n of [7, per]) {
+      bh.instancesPerBatch = n;
+      await nextFrames(game, 12);
+      const h = st().keepHits;
+      await probe(game, "probe_verify_gl4.js", "__vf4", 12);
+      report("phaser4: ... with batches of " + n + ", containers reused", st().keepHits - h >= 12, String(st().keepHits - h));
+    }
+    root.destroy();
+    scroll.setScroll(4, 2);
+  }
   done();
 }
 run().catch((e) => { report("phaser4: exception", false, String(e && e.stack || e)); done(); });

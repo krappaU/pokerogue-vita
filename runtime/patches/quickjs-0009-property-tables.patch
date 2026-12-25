@@ -1,0 +1,659 @@
+For the native render paths (src/fastpath4.c). JS_PkrGet / JS_PkrSet: a property by its place in a
+table of names, remembered per shape, so a read is a load instead of a hash lookup (and a walk up the
+prototypes). JS_PkrRec*: what such reads saw between two points, to be asked later whether they would
+all see the same again: a container whose every read is unchanged is drawn from what it gave last
+time. Shapes in use are never changed in place, except those of prototypes and other unhashed
+objects: these are marked when a recording relies on them (pkr_watched), and a marked one's change of
+layout makes every recording void (pkr_epoch).
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -335,6 +335,8 @@
+ } JSClass;
+ 
+ struct JSRuntime {
++    uint32_t pkr_epoch; /* PKR: counts changes of watched prototypes */
++    struct JSPkrRec *pkr_rec; /* PKR: the reads being recorded, if any */
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+@@ -1138,6 +1140,7 @@
+     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
+     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
+     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
++    uint8_t pkr_watched : 1; /* PKR: a prototype some JSPkrTable's slots depend on */
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
+     JSShape *shape; /* prototype and property names + flag */
+@@ -6157,6 +6160,7 @@
+     p->is_uncatchable_error = 0;
+     p->tmp_mark = 0;
+     p->is_HTMLDDA = 0;
++    p->pkr_watched = 0;
+     p->is_prototype = 0;
+     p->first_weak_ref = NULL;
+     p->u.opaque = NULL;
+@@ -10239,6 +10243,8 @@
+ {
+     JSShape *sh, *new_sh;
+ 
++    if (unlikely(p->pkr_watched)) /* PKR */
++        ctx->rt->pkr_epoch++;
+     if (unlikely(p->is_prototype)) {
+         /* track addition of small integer properties to
+            Array.prototype and Object.prototype */
+@@ -11262,6 +11268,8 @@
+     JSShape *sh;
+     uint32_t idx = 0;    /* prevent warning */
+ 
++    if (unlikely(p->pkr_watched)) /* PKR */
++        ctx->rt->pkr_epoch++;
+     sh = p->shape;
+     if (sh->is_hashed) {
+         if (JS_REF_COUNT(sh) != 1) {
+@@ -11318,6 +11326,8 @@
+         return -1;
+     }
+     p = JS_VALUE_GET_OBJ(this_obj);
++    if (unlikely(p->pkr_watched)) /* PKR: a getter replaced leaves the shape as it was */
++        ctx->rt->pkr_epoch++;
+ 
+  redo_prop_update:
+     prs = find_own_property(&pr, p, prop);
+@@ -60170,6 +60180,561 @@
+ /* Return the buffer associated to the typed array or an exception if
+    it is not a typed array or if the buffer is detached. pbyte_offset,
+    pbyte_length or pbytes_per_element can be NULL. */
++/* PKR: see quickjs.h. A slot: 0 not looked up yet; > 0 the index + 1 of a plain property of the object
++   itself (with PKR_RW: its own and writable, so it can be stored to); -1 undefined (nowhere on the
++   chain); -2 only JS_GetProperty can tell; <= -3 a plain property of a prototype, up[-3 - slot].
++   A layout's shape is held, so it can't change in place (add_property and js_shape_prepare_update
++   clone a shared shape); the prototypes are watched, and any change of one starts all slots over. */
++#define PKR_RW 0x4000
++#define PKR_UP 48
++#define PKR_SETS 64
++#define PKR_WAYS 4
++typedef struct {
++    JSObject *o;
++    int i;
++} JSPkrUp;
++typedef struct {
++    JSShape *sh;
++    uint32_t epoch;
++    int n_up;
++    JSPkrUp *up;
++    int16_t *slot;
++} JSPkrLayout;
++struct JSPkrTable {
++    int n;
++    uint32_t next;
++    JSPkrLayout l[PKR_SETS][PKR_WAYS];
++    JSAtom atoms[];
++};
++
++JSPkrTable *JS_PkrNewTable(JSContext *ctx, const JSAtom *atoms, int n)
++{
++    JSPkrTable *t = js_mallocz(ctx, sizeof(*t) + n * sizeof(atoms[0]));
++    if (!t)
++        return NULL;
++    t->n = n;
++    for (int i = 0; i < n; i++)
++        t->atoms[i] = JS_DupAtom(ctx, atoms[i]);
++    return t;
++}
++
++/* The object with atom as a plain data property, from p up its prototypes (watched from now on).
++   1: found; 0: nowhere; -1: can't tell. */
++static int pkr_find(JSObject *p, JSAtom atom, JSObject **po, JSProperty **ppr, JSShapeProperty **pprs)
++{
++    for (;;) {
++        *pprs = find_own_property(ppr, p, atom);
++        if (*pprs) {
++            *po = p;
++            return 1;
++        }
++        if (p->is_exotic)
++            return -1;
++        p = p->shape->proto;
++        if (!p)
++            return 0;
++        p->pkr_watched = 1;
++    }
++}
++
++static no_inline int pkr_resolve(JSPkrTable *t, JSPkrLayout *l, JSObject *p, int k)
++{
++    JSObject *o;
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    int s = -2, r = pkr_find(p, t->atoms[k], &o, &pr, &prs), rw = PKR_RW;
++
++    if (r > 0 && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && o != p && pr->u.getset.getter) {
++        /* a prototype's getter of a field of this */
++        JSObject *fn = pr->u.getset.getter;
++        JSFunctionBytecode *b;
++        const uint8_t *c;
++        r = -1;
++        if (fn->class_id == JS_CLASS_BYTECODE_FUNCTION) {
++            b = fn->u.func.function_bytecode;
++            if (!b->pkr_getter)
++                b->pkr_getter = pkr_getter_scan(b);
++            c = b->byte_code_buf + b->pkr_getter - 2;
++            if (b->pkr_getter > 1 && c[5] == OP_return) {
++                r = pkr_find(p, get_u32(c + 1), &o, &pr, &prs);
++                rw = 0;
++            }
++        }
++    }
++    if (r == 0 && rw) {
++        s = -1;
++    } else if (r > 0 && !(prs->flags & JS_PROP_TMASK)) {
++        int i = pr - o->prop;
++        if (o == p) {
++            if (i < PKR_RW - 1)
++                s = (i + 1) | ((prs->flags & (JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE ? rw : 0);
++        } else if (l->n_up < PKR_UP) {
++            l->up[l->n_up] = (JSPkrUp){ o, i };
++            s = -3 - l->n_up++;
++        }
++    }
++    l->slot[k] = s;
++    return s;
++}
++
++/* p's layout, made if it's a new one; NULL: none (its shape may change in place). */
++static no_inline JSPkrLayout *pkr_new_layout(JSContext *ctx, JSPkrTable *t, JSPkrLayout *set, JSShape *sh)
++{
++    JSPkrLayout *l = NULL;
++    if (!sh->is_hashed)
++        return NULL;
++    for (int i = 0; i < PKR_WAYS && !l; i++)
++        if (!set[i].sh)
++            l = &set[i];
++    if (!l) {
++        l = &set[t->next++ % PKR_WAYS];
++        js_free_shape(ctx->rt, l->sh);
++        l->sh = NULL;
++    }
++    if (!l->slot) {
++        l->slot = js_malloc_rt(ctx->rt, t->n * sizeof(l->slot[0]));
++        l->up = js_malloc_rt(ctx->rt, PKR_UP * sizeof(l->up[0]));
++        if (!l->slot || !l->up) {
++            js_free_rt(ctx->rt, l->slot);
++            js_free_rt(ctx->rt, l->up);
++            l->slot = NULL;
++            l->up = NULL;
++            return NULL;
++        }
++    }
++    l->sh = js_dup_shape(sh);
++    l->epoch = ctx->rt->pkr_epoch - 1;
++    return l;
++}
++
++static inline int pkr_slot(JSContext *ctx, JSPkrTable *t, JSObject *p, int k, JSPkrLayout **pl)
++{
++    JSShape *sh = p->shape;
++    uintptr_t h = (uintptr_t)sh;
++    JSPkrLayout *set = t->l[((h >> 4) ^ (h >> 10)) & (PKR_SETS - 1)], *l = set;
++    int s;
++    while (l->sh != sh)
++        if (++l == set + PKR_WAYS) {
++            l = pkr_new_layout(ctx, t, set, sh);
++            if (!l)
++                return -2;
++            break;
++        }
++    if (unlikely(l->epoch != ctx->rt->pkr_epoch)) {
++        memset(l->slot, 0, t->n * sizeof(l->slot[0]));
++        l->n_up = 0;
++        l->epoch = ctx->rt->pkr_epoch;
++    }
++    *pl = l;
++    s = l->slot[k];
++    return likely(s) ? s : pkr_resolve(t, l, p, k);
++}
++
++/* Reads recorded (quickjs.h JS_PkrRecStart): each place read once, with the value it had first. Places are
++   grouped by object. An object's own properties are found again by index while its shape (held) is
++   the same; prototypes, and objects whose shape may change in place, are watched instead. */
++#define PKR_LEN (-1)       /* an array's length; its element i is PKR_LEN - 1 - i */
++#define PKR_REC_HASH 1024
++typedef struct {
++    JSObject *o;
++    JSShape *sh;           /* NULL: not checked */
++    int first, n;
++} JSPkrGroup;
++typedef struct {
++    int32_t i, next;
++    JSValue v;
++} JSPkrRead;
++struct JSPkrDeps {
++    uint32_t epoch;
++    int n_group, n_read;
++    JSPkrGroup *group;
++    int32_t *at;
++    JSValue *val;
++};
++typedef struct JSPkrRec {
++    bool failed;
++    int paused;
++    JSObject *ignore;
++    uint32_t epoch;
++    int n_group, max_group, n_read, max_read;
++    JSPkrGroup *group;     /* first: the chain of its reads (-1: end), n: how many */
++    JSPkrRead *read;
++    int16_t hash[PKR_REC_HASH];
++} JSPkrRec;
++
++static inline bool pkr_same(JSValueConst a, JSValueConst b)
++{
++#if defined(JS_NAN_BOXING) && JS_NAN_BOXING
++    return a == b;
++#else
++    if (a.tag != b.tag)
++        return false;
++    switch (a.tag) {
++    case JS_TAG_INT:
++    case JS_TAG_BOOL:
++        return a.u.int32 == b.u.int32;
++    case JS_TAG_NULL:
++    case JS_TAG_UNDEFINED:
++        return true;
++    case JS_TAG_FLOAT64:
++        return !memcmp(&a.u.float64, &b.u.float64, sizeof(double));
++    default:
++        return a.u.ptr == b.u.ptr;
++    }
++#endif
++}
++
++static no_inline void pkr_note(JSContext *ctx, JSObject *o, JSShape *sh, int i, JSValueConst v, bool read)
++{
++    JSPkrRec *r = ctx->rt->pkr_rec;
++    JSPkrGroup *g;
++    uint32_t h;
++    int k;
++    if (r->paused || r->failed || o == r->ignore)
++        return;
++    for (h = (uint32_t)((uintptr_t)o >> 4) * 0x9E3779B1u >> 22; r->hash[h] >= 0; h = (h + 1) & (PKR_REC_HASH - 1))
++        if (r->group[r->hash[h]].o == o)
++            break;
++    if (r->hash[h] < 0) {
++        if (r->n_group >= PKR_REC_HASH * 3 / 4)
++            goto fail;
++        if (r->n_group == r->max_group) {
++            int m = r->max_group * 2 + 64;
++            g = js_realloc_rt(ctx->rt, r->group, m * sizeof(*g));
++            if (!g)
++                goto fail;
++            r->group = g;
++            r->max_group = m;
++        }
++        r->hash[h] = r->n_group;
++        r->group[r->n_group++] = (JSPkrGroup){ o, NULL, -1, 0 };
++        js_dup(JS_MKPTR(JS_TAG_OBJECT, o));
++    }
++    g = &r->group[r->hash[h]];
++    if (sh && !g->sh)
++        g->sh = js_dup_shape(sh);
++    else if (sh && g->sh != sh)
++        goto fail; /* it changed meanwhile */
++    if (!read)
++        return;
++    for (k = g->first; k >= 0; k = r->read[k].next)
++        if (r->read[k].i == i)
++            return;
++    if (r->n_read == r->max_read) {
++        int m = r->max_read * 2 + 1024;
++        JSPkrRead *q = m > 32768 ? NULL : js_realloc_rt(ctx->rt, r->read, m * sizeof(*q));
++        if (!q)
++            goto fail;
++        r->read = q;
++        r->max_read = m;
++    }
++    r->read[r->n_read] = (JSPkrRead){ i, g->first, js_dup(v) };
++    g->first = r->n_read++;
++    g->n++;
++    return;
++fail:
++    r->failed = true;
++}
++
++int JS_PkrRecStart(JSContext *ctx, JSValueConst ignore)
++{
++    JSPkrRec *r;
++    if (ctx->rt->pkr_rec)
++        return -1;
++    r = js_mallocz_rt(ctx->rt, sizeof(*r));
++    if (!r)
++        return -1;
++    memset(r->hash, 0xff, sizeof(r->hash));
++    r->ignore = JS_VALUE_GET_TAG(ignore) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ignore) : NULL;
++    r->epoch = ctx->rt->pkr_epoch;
++    ctx->rt->pkr_rec = r;
++    return 0;
++}
++
++void JS_PkrRecPause(JSContext *ctx, int d)
++{
++    if (ctx->rt->pkr_rec)
++        ctx->rt->pkr_rec->paused += d;
++}
++
++void JS_PkrRecFail(JSContext *ctx)
++{
++    if (ctx->rt->pkr_rec && !ctx->rt->pkr_rec->paused)
++        ctx->rt->pkr_rec->failed = true;
++}
++
++JSPkrDeps *JS_PkrRecStop(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    JSPkrRec *r = rt->pkr_rec;
++    JSPkrDeps *d = NULL;
++    int i, k, n = 0;
++    rt->pkr_rec = NULL;
++    if (!r->failed && r->epoch == rt->pkr_epoch) {
++        size_t a = sizeof(*d), b = a + r->n_read * sizeof(JSValue), c = b + r->n_group * sizeof(JSPkrGroup);
++        d = js_malloc_rt(rt, c + r->n_read * sizeof(int32_t));
++        if (d) {
++            d->epoch = r->epoch;
++            d->n_group = r->n_group;
++            d->n_read = r->n_read;
++            d->val = (JSValue *)((char *)d + a);
++            d->group = (JSPkrGroup *)((char *)d + b);
++            d->at = (int32_t *)((char *)d + c);
++            for (i = 0; i < r->n_group; i++) {
++                d->group[i] = r->group[i];
++                d->group[i].first = n;
++                for (k = r->group[i].first; k >= 0; k = r->read[k].next, n++) {
++                    d->at[n] = r->read[k].i;
++                    d->val[n] = r->read[k].v;
++                }
++            }
++        }
++    }
++    if (!d) {
++        for (i = 0; i < r->n_read; i++)
++            JS_FreeValueRT(rt, r->read[i].v);
++        for (i = 0; i < r->n_group; i++) {
++            if (r->group[i].sh)
++                js_free_shape(rt, r->group[i].sh);
++            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, r->group[i].o));
++        }
++    }
++    js_free_rt(rt, r->group);
++    js_free_rt(rt, r->read);
++    js_free_rt(rt, r);
++    return d;
++}
++
++/* Element place i of an array the engine keeps as a plain object (after a splice, say). */
++static JSValue *pkr_slow_array_at(const JSObject *o, int i)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    if (o->class_id != JS_CLASS_ARRAY || o->fast_array)
++        return NULL;
++    prs = find_own_property(&pr, (JSObject *)o, __JS_AtomFromUInt32(PKR_LEN - 1 - i));
++    return prs && !(prs->flags & JS_PROP_TMASK) ? &pr->u.value : NULL;
++}
++
++bool JS_PkrDepsSame(JSContext *ctx, const JSPkrDeps *d)
++{
++    int i, k;
++    if (d->epoch != ctx->rt->pkr_epoch)
++        return false;
++    for (i = 0; i < d->n_group; i++) {
++        const JSPkrGroup *g = &d->group[i];
++        const JSObject *o = g->o;
++        if (g->sh && o->shape != g->sh)
++            return false;
++        for (k = g->first; k < g->first + g->n; k++) {
++            int at = d->at[k];
++            if (at >= 0) {
++                if (!pkr_same(o->prop[at].u.value, d->val[k]))
++                    return false;
++            } else if (at == PKR_LEN) { /* its first property, also of a fast one (whose count may be less) */
++                if (!pkr_same(o->prop[0].u.value, d->val[k]))
++                    return false;
++            } else if (!o->fast_array) {
++                JSValue *v = pkr_slow_array_at(o, at);
++                if (!v || !pkr_same(*v, d->val[k]))
++                    return false;
++            } else {
++                uint32_t e = PKR_LEN - 1 - at;
++                if (e >= o->u.array.count || !pkr_same(o->u.array.u.values[e], d->val[k]))
++                    return false;
++            }
++        }
++    }
++    return true;
++}
++
++void JS_PkrDepsFree(JSContext *ctx, JSPkrDeps *d)
++{
++    int i;
++    if (!d)
++        return;
++    for (i = 0; i < d->n_read; i++)
++        JS_FreeValue(ctx, d->val[i]);
++    for (i = 0; i < d->n_group; i++) {
++        if (d->group[i].sh)
++            js_free_shape(ctx->rt, d->group[i].sh);
++        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, d->group[i].o));
++    }
++    js_free(ctx, d);
++}
++
++uint32_t JS_PkrEpoch(JSContext *ctx)
++{
++    return ctx->rt->pkr_epoch;
++}
++
++size_t JS_PkrDepsSize(const JSPkrDeps *d)
++{
++    return sizeof(*d) + d->n_group * sizeof(JSPkrGroup) + d->n_read * (sizeof(JSValue) + sizeof(int32_t));
++}
++
++/* Notes the read of p's atom, as far as it is one of plain properties. 1: it is, at *ppr; 0: undefined; 2: a
++   getter of a prototype, *ppr; -1: something else. */
++static int pkr_note_read(JSContext *ctx, JSObject *p, JSAtom atom, JSProperty **ppr)
++{
++    JSObject *o;
++    JSShapeProperty *prs;
++    JSShape *sh = p->shape->is_hashed ? p->shape : NULL;
++    int r;
++    if (p->is_exotic)
++        return -1;
++    if (!sh) /* its shape may change in place */
++        p->pkr_watched = 1;
++    r = pkr_find(p, atom, &o, ppr, &prs);
++    if (r < 0)
++        return -1;
++    pkr_note(ctx, p, sh, 0, JS_UNDEFINED, false);
++    if (!r)
++        return 0;
++    if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && o != p && (*ppr)->u.getset.getter)
++        return 2;
++    if (prs->flags & JS_PROP_TMASK)
++        return -1;
++    pkr_note(ctx, o, o == p ? sh : NULL, *ppr - o->prop, (*ppr)->u.value, true);
++    return 1;
++}
++
++/* A read JS_PkrGet couldn't place, while recording: an array's length, a string's property, a getter of a
++   field's field, or a property of an object whose shape may change in place. */
++static no_inline void pkr_note_other(JSContext *ctx, JSPkrTable *t, JSValueConst obj, int k)
++{
++    JSObject *p;
++    JSProperty *pr;
++    int r;
++    if (ctx->rt->pkr_rec->paused || ctx->rt->pkr_rec->failed || JS_VALUE_GET_TAG(obj) == JS_TAG_STRING)
++        return;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        goto fail;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (p->class_id == JS_CLASS_ARRAY && t->atoms[k] == JS_ATOM_length) {
++        pkr_note(ctx, p, NULL, PKR_LEN, p->prop[0].u.value, true);
++        return;
++    }
++    r = pkr_note_read(ctx, p, t->atoms[k], &pr);
++    if (r == 2 && pr->u.getset.getter->class_id == JS_CLASS_BYTECODE_FUNCTION) {
++        JSFunctionBytecode *b = pr->u.getset.getter->u.func.function_bytecode;
++        const uint8_t *c = b->byte_code_buf + b->pkr_getter - 2; /* (it was just called, so scanned) */
++        if (b->pkr_getter < 2)
++            goto fail;
++        for (; *c == OP_get_field; c += 5) {
++            r = pkr_note_read(ctx, p, get_u32(c + 1), &pr);
++            if (r == 1 && c[5] == OP_get_field) {
++                if (JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
++                    goto fail;
++                p = JS_VALUE_GET_OBJ(pr->u.value);
++            } else if (r != 1 && !(r == 0 && c[5] == OP_return)) {
++                goto fail;
++            }
++        }
++        return;
++    }
++    if (r == 0 || r == 1)
++        return;
++fail:
++    JS_PkrRecFail(ctx);
++}
++
++JSValue JS_PkrGet(JSContext *ctx, JSPkrTable *t, JSValueConst obj, int k)
++{
++    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        JSPkrLayout *l;
++        /* (a proxy or an array may share its shape with a plain object) */
++        int s = likely(!p->is_exotic) ? pkr_slot(ctx, t, p, k, &l) : -2;
++        if (s > 0) {
++            int i = (s & (PKR_RW - 1)) - 1;
++            if (unlikely(ctx->rt->pkr_rec != NULL))
++                pkr_note(ctx, p, p->shape, i, p->prop[i].u.value, true);
++            return js_dup(p->prop[i].u.value);
++        }
++        if (s <= -3) {
++            JSPkrUp *u = &l->up[-3 - s];
++            if (unlikely(ctx->rt->pkr_rec != NULL)) {
++                pkr_note(ctx, p, p->shape, 0, JS_UNDEFINED, false);
++                pkr_note(ctx, u->o, NULL, u->i, u->o->prop[u->i].u.value, true);
++            }
++            return js_dup(u->o->prop[u->i].u.value);
++        }
++        if (s == -1) {
++            if (unlikely(ctx->rt->pkr_rec != NULL))
++                pkr_note(ctx, p, p->shape, 0, JS_UNDEFINED, false);
++            return JS_UNDEFINED;
++        }
++    }
++    if (unlikely(ctx->rt->pkr_rec != NULL)) {
++        JSValue v = JS_GetProperty(ctx, obj, t->atoms[k]);
++        pkr_note_other(ctx, t, obj, k);
++        return v;
++    }
++    return JS_GetProperty(ctx, obj, t->atoms[k]);
++}
++
++JSValue JS_PkrGetIndex(JSContext *ctx, JSValueConst obj, int64_t i)
++{
++    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && i >= 0) {
++            if (i < p->u.array.count) {
++                if (unlikely(ctx->rt->pkr_rec != NULL))
++                    pkr_note(ctx, p, NULL, PKR_LEN - 1 - (int)i, p->u.array.u.values[i], true);
++                return js_dup(p->u.array.u.values[i]);
++            }
++            if (ctx->std_array_prototype && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])) {
++                if (unlikely(ctx->rt->pkr_rec != NULL)) {
++                    JSValue len = p->prop[0].u.value; /* (nothing there while the array is no longer) */
++                    if (JS_VALUE_GET_TAG(len) == JS_TAG_INT && i >= JS_VALUE_GET_INT(len))
++                        pkr_note(ctx, p, NULL, PKR_LEN, len, true);
++                    else
++                        JS_PkrRecFail(ctx);
++                }
++                return JS_UNDEFINED;
++            }
++        }
++    }
++    if (ctx->rt->pkr_rec) {
++        JSObject *p = JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(obj) : NULL;
++        JSValue *v = p && i >= 0 && i < (1 << 24) ? pkr_slow_array_at(p, PKR_LEN - 1 - (int)i) : NULL;
++        if (v)
++            pkr_note(ctx, p, NULL, PKR_LEN - 1 - (int)i, *v, true);
++        else
++            JS_PkrRecFail(ctx);
++    }
++    return JS_GetPropertyInt64(ctx, obj, i);
++}
++
++int JS_PkrSet(JSContext *ctx, JSPkrTable *t, JSValueConst obj, int k, JSValue val)
++{
++    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        JSPkrLayout *l;
++        /* (a proxy or an array may share its shape with a plain object) */
++        int s = likely(!p->is_exotic) ? pkr_slot(ctx, t, p, k, &l) : -2;
++        if (s > 0 && (s & PKR_RW)) {
++            set_value(ctx, &p->prop[(s & (PKR_RW - 1)) - 1].u.value, val);
++            return true;
++        }
++    }
++    return JS_SetProperty(ctx, obj, t->atoms[k], val);
++}
++
++void *JS_PkrTypedArray(JSValueConst obj, int *type, uint32_t *count)
++{
++    JSObject *p;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return NULL;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (!is_typed_array(p->class_id) || typed_array_is_oob(p))
++        return NULL;
++    *type = p->class_id - JS_CLASS_UINT8C_ARRAY;
++    *count = typed_array_length(p);
++    return p->u.typed_array->buffer->u.array_buffer->data + p->u.typed_array->offset;
++}
++
+ JSValue JS_GetTypedArrayBuffer(JSContext *ctx, JSValueConst obj,
+                                size_t *pbyte_offset,
+                                size_t *pbyte_length,
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1118,6 +1118,32 @@
+     JS_TYPED_ARRAY_FLOAT64,
+ } JSTypedArrayEnum;
+ 
++/* PKR: JS_GetProperty / JS_SetProperty of atoms[k], remembering for each object layout (shape) where
++   the property is: on the object, on a prototype, behind a getter of a field, or nowhere. The value
++   is read (stored) anew each time, and what can't be remembered is left to those functions. */
++typedef struct JSPkrTable JSPkrTable;
++JS_EXTERN JSPkrTable *JS_PkrNewTable(JSContext *ctx, const JSAtom *atoms, int n);
++JS_EXTERN JSValue JS_PkrGet(JSContext *ctx, JSPkrTable *t, JSValueConst obj, int k);
++JS_EXTERN int JS_PkrSet(JSContext *ctx, JSPkrTable *t, JSValueConst obj, int k, JSValue val);
++/* PKR: obj[i]. */
++JS_EXTERN JSValue JS_PkrGetIndex(JSContext *ctx, JSValueConst obj, int64_t i);
++/* PKR: what JS_PkrGet and JS_PkrGetIndex read from JS_PkrRecStart to JS_PkrRecStop, but for ignore's properties
++   and between JS_PkrRecPause(ctx, 1) and (ctx, -1): every place with the value it had at its first
++   read. JS_PkrRecStop gives them, or NULL if something can't be checked again (or JS_PkrRecFail said
++   so); JS_PkrDepsSame tells whether every one of those reads would give the same value now, without
++   running anything. They hold the objects and values until JS_PkrDepsFree. */
++typedef struct JSPkrDeps JSPkrDeps;
++JS_EXTERN int JS_PkrRecStart(JSContext *ctx, JSValueConst ignore);
++JS_EXTERN void JS_PkrRecPause(JSContext *ctx, int d);
++JS_EXTERN void JS_PkrRecFail(JSContext *ctx);
++JS_EXTERN JSPkrDeps *JS_PkrRecStop(JSContext *ctx);
++JS_EXTERN bool JS_PkrDepsSame(JSContext *ctx, const JSPkrDeps *d);
++JS_EXTERN void JS_PkrDepsFree(JSContext *ctx, JSPkrDeps *d);
++JS_EXTERN size_t JS_PkrDepsSize(const JSPkrDeps *d);
++JS_EXTERN uint32_t JS_PkrEpoch(JSContext *ctx); /* how often a watched prototype or object changed its layout */
++/* PKR: a typed array's elements, type and length; NULL if obj isn't one (or its buffer is gone). */
++JS_EXTERN void *JS_PkrTypedArray(JSValueConst obj, int *type, uint32_t *count);
++
+ JS_EXTERN JSValue JS_NewTypedArray(JSContext *ctx, int argc, JSValueConst *argv,
+                                    JSTypedArrayEnum array_type);
+ JS_EXTERN JSValue JS_GetTypedArrayBuffer(JSContext *ctx, JSValueConst obj,
