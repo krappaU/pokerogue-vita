@@ -2880,3 +2880,23 @@ The other three fixes for log322's black first battle frame:
   one bug before (an array whose `length` was raised has fewer stored elements than its length).
 - The `[perf]` line says `reused Q quads in C containers/frame (N changed, K KB)`. Off: `keepdraw=0` in
   config.txt or the dev start screen, or localStorage PKR_FP4_keep=0.
+
+### Unchanged parts reused, on the console (log351, runtime 1.4.4, game 1.12.3.3, 2026-12-25)
+- The same save as log349 (1.4.3): wave 114, a wild double battle, 31 items, 23-26 draw calls a frame. The
+  start is as fast in both (1055, 4.6 s and 9.7 s frames), so the console ran the same.
+  | log | runtime | reports | fps (median) | JS per frame, median of p50 | of averages |
+  |---|---|---|---|---|---|
+  | 349 | 1.4.3 | 4 | 28.0 | 31.8 ms | 35.2 ms |
+  | 351 | 1.4.4 | 7 | 46.5 | 18.0 ms | 21.1 ms |
+
+  Waiting at the menu it reaches 57 fps (JS 16.7 ms, a GPU frame sampled at 16.3 ms). 14 ms less, more than the
+  desktop's 0.5 ms would give at the usual 15-17x: presumably the work skipped mostly missed the caches.
+  Reused: 95-141 quads in 8-18 containers a frame.
+- 6 minutes, waves 114-116; no errors but the game's own warnings; every speed-up fits the game's
+  version; heap 125-136 MB, GPU textures 47-69 MB.
+- Now the largest single cost on some full-screen pages: `listInteractive` (js/fastpath4.js 10, covers): 22-30% of
+  the JS samples from t=232 to 336 s, at 41-58 fps. While an opaque image covers the screen it asks
+  every interactive object, every frame, whether it would be drawn (1-3% in logs 346-349).
+- Longest pauses: fusing two Pokemon 5.0 s (updateFusionPalette's colour quantizer, plus a 1.5 s collection
+  under the loading screen); enemy move choice 0.48-0.49 s twice; reward screen 0.39-0.66 s.
+- The new part of the `[perf]` line prints "zu KB": the Vita's printf has no %zu. To fix.
