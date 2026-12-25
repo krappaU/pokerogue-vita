@@ -2832,3 +2832,24 @@ The other three fixes for log322's black first battle frame:
   battles differ by more than that.
 - Rendering is ~70% of the JS samples in battle, but samples count JS operations: a log with
   sample_ms=1 from a double battle is needed to say what takes the time.
+
+### Double battles measured in time (runtime 1.4.3, game 1.12.3.3, desktop, 2026-12-25)
+- Against Phaser 3, from the logs (10 s reports in double battles with 17+ draws a frame, 20+ fps):
+  waves 99-121, 1.1.2 on Phaser 3 (log246): 25.2 fps, JS p50 34.1 ms (45 reports); Phaser 4, 1.2.6 to
+  1.4.3 (logs 336-348): 28.2 fps, 31.0 ms (51 reports). Early runs were faster on Phaser 3 too: 1.0.15
+  at waves 7-48 35 fps, 1.1.6 at 22-47 31.5 fps. At the same waves Phaser 4 is not slower now.
+- Scene: fixtures' wave 163 with a second enemy, command menu, 52 items; draw and buffer calls off, the
+  scene frozen, each group hidden on every third frame and compared with its neighbours (100 rounds,
+  median; control -10 us). A frame is ~1.74 ms: scene update 0.17, render 1.46-1.6. Of the render:
+  - `field` 564 us (4 Pokemon and the arena's layers: 8 draws, one batch each);
+  - `ui` 592 us, of it the item bar 361 us (93 objects, 1 draw), the message/command window 168 us;
+  - `field-ui` 397 us (9 draws), of it the four info boxes 73-128 us each.
+  A double battle adds two Pokemon and two boxes: ~0.4 ms, about a quarter of the render.
+- The game's own sprite batches (9 a frame) take ~470 us with their flushes, ~50 us each; the game's JS in
+  them (setupUniforms, setRenderOptions) ~120 us, the rest is the runtime's C.
+- Enemy's move choice: slow frames with getNextMove 134-429 ms in log338, 217 and 261 in log346, 282 in
+  log348, mostly in getEffectiveStat and filter. Its three gamefix rules apply. (Phaser 3's logs have
+  no such lines; 1.0.15's had no battle frame over 0.5 s.)
+- The game's new setting "On-Demand BGM Loading" (`bgmStreaming`, 1.12.3.1) does nothing here:
+  audio-manager's canStreamBgm also needs `AudioDecoder`, which the runtime doesn't have, so both ways
+  a track is fetched when it is first played (loadBgm) and streamed by the runtime's own mixer.
