@@ -885,6 +885,60 @@ async function run() {
     eq(f[0], p[0], "lists and offers");
     eq(f[1] + "/" + p[1], "3/9", "lists worked out in one opening");
   });
+  await check("gamefix: the reward shop opens over several frames, with the same items", async () => {
+    const fixed = await import("./assets/shop-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/shop-Pk7rTstG.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeShopScreen };")();
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    const setup = (mod) => {
+      const O = { scaledCanvas: { width: 320, height: 180 }, game: { canvas: { height: 1080 } }, add: { existing() {} }, ui: { clearText() {} },
+        phaseManager: { now: null, getCurrentPhase() { return this.now; } } };
+      class Option { constructor(x, y, o) { Object.assign(this, { x, y, o }); } setScale(s) { this.s = s; return this; } }
+      const { Phase, Screen } = mod.makeShopScreen(O, Option);
+      const screen = new Screen(), items = Array.from({ length: 12 }, (_, i) => "item" + i), all = [];
+      screen.modifierContainer = { add: (o) => all.push(o) };
+      const phase = Object.assign(new Phase(), { shown: 0, resetModifierSelect() { this.shown++; } });
+      const look = () => JSON.stringify([screen.shopOptionsRows, all]);
+      return { O, screen, phase, items, all, look };
+    };
+    const p = setup(plain);
+    p.screen.show(p.items);
+    const want = p.look();
+    const f = setup(fixed);
+    f.screen.show(f.items);
+    eq(f.all.length, 0, "made at once");
+    for (let i = 0; i < 3; i++) await frame();
+    const some = f.all.length;
+    eq(some > 0 && some <= 4, true, "some made (" + some + ")");
+    eq(f.look(), want, "read before they are all made");
+    const g = setup(fixed);
+    g.screen.show(g.items);
+    for (let i = 0; i < 14; i++) await frame();
+    eq(g.all.length, 12, "one per frame");
+    eq(JSON.stringify(Object.keys(Object.getOwnPropertyDescriptor(g.screen, "shopOptionsRows"))), '["value","writable","enumerable","configurable"]', "a plain list again");
+    eq(g.look(), want, "made over frames");
+    // closed before they are made (clear() reads the list and empties it), then opened again
+    const h = setup(fixed);
+    h.screen.show(h.items);
+    eq(h.screen.shopOptionsRows.flat().length, 12, "closing");
+    h.screen.shopOptionsRows.splice(0, 2), h.all.splice(0);
+    h.screen.show(h.items);
+    for (let i = 0; i < 14; i++) await frame();
+    eq(h.look(), want, "opened again");
+    // the screen a frame after the choosing, unless its phase is over
+    f.O.phaseManager.now = f.phase; f.phase.start();
+    eq(f.phase.shown, 0, "shown in the same frame");
+    await frame(); await frame();
+    eq(f.phase.shown, 1, "shown");
+    f.phase.start(); f.O.phaseManager.now = null;
+    await frame(); await frame();
+    eq(f.phase.shown, 1, "shown after its phase ended");
+    __rt.spreadShop = false;
+    const o = setup(fixed);
+    o.screen.show(o.items); o.phase.start();
+    __rt.spreadShop = true;
+    eq(o.look() + o.phase.shown, want + "1", "switched off");
+  });
   await check("gamefix: the item transfer list rebuilds only when a quantity changes", async () => {
     const fixed = await import("./assets/party-Pk7rTst3.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/party-Pk7rTst3.js")).text();

@@ -975,6 +975,38 @@ async function run() {
     }
     report("phaser4: a DynamicTexture keeps one GPU texture and draws the same", !detail, detail);
   }
+  // js/core.js __pkrModBar* (gamefix.c "item bar icons kept"): the icons the reward shop's bar leaves out
+  // wait undrawn and without updates, and come back as they were; a lost item's icon is destroyed.
+  {
+    const step = () => new Promise((r) => scene.events.once("postupdate", r));
+    const item = (n) => ({ type: { id: "i" + n, iconImage: "i" + n }, n, getStackCount: () => n,
+      getIcon() { return scene.add.container(0, 0, [scene.add.sprite(0, 12, "atlas", "f0"), scene.add.text(9, 9, "x" + n)]).setInteractive(new Phaser.Geom.Rectangle(0, 0, 32, 24), Phaser.Geom.Rectangle.Contains); } });
+    const had = scene.modifiers, items = scene.modifiers = [1, 2, 3, 4, 5].map(item);
+    const bar = scene.add.container(0, 0);
+    bar.player = true;
+    const fill = (list) => { __pkrModBarBegin(bar); list.forEach((m, i) => bar.add(__pkrModBarIcon(bar, m).setPosition(i * 20, 0))); __pkrModBarEnd(bar); };
+    const active = (o) => scene.sys.updateList.getActive().includes(o);
+    const look = () => bar.list.map((c) => [c.x, c.visible, c.displayList === null, active(c.list[0]), c.list[1].text, !!c.input]).join("|");
+    fill(items); await step(); await step();
+    const icons = bar.list.slice(), before = look(), updates = scene.sys.updateList.getActive().length;
+    fill(items.slice(0, 2)); await step(); await step();
+    const out = icons.slice(2);
+    let detail = "";
+    if (out.some((c) => !c.scene || c.visible || c.displayList || c.parentContainer || active(c.list[0]))) detail = "left out: drawn or updated";
+    fill(items.slice(0, 2)); await step();
+    items.pop();
+    fill(items); await step(); await step();
+    if (!detail && !bar.list.every((c, i) => c === icons[i])) detail = "made again";
+    if (!detail && icons[4].scene) detail = "a lost item's icon is still there";
+    if (!detail && look() !== before.split("|").slice(0, 4).join("|")) detail = look() + " <> " + before;
+    if (!detail && scene.sys.updateList.getActive().length !== updates - 1) detail = "updates " + updates + " -> " + scene.sys.updateList.getActive().length;
+    fill(items.slice(0, 1)); fill(items); await step(); await step(); // within a frame
+    if (!detail && look() !== before.split("|").slice(0, 4).join("|")) detail = "within a frame: " + look();
+    scene.modifiers = []; fill([]); bar.destroy();
+    if (!detail && icons.some((c) => c.scene)) detail = "icons left";
+    scene.modifiers = had;
+    report("phaser4: the item bar's icons wait undrawn while the shop is open", !detail, detail);
+  }
   // js/core.js __pkrPartySlot (gamefix.c "party slots kept"): the party screen's slots given back at
   // the next opening look as the game's code makes them, whatever changed in between, and one whose
   // Pokemon changed, or that the screen left changed, is made again.

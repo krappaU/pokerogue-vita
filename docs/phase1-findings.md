@@ -3104,3 +3104,28 @@ compiled nothing. The owner's Pokemon include a fused one: its colours were wron
 - `patches/vitagl-0006` passes the count. No test sees it: vitaGL's pixels can't be read back in Vita3K, and the
   desktop's GL is right. Before 1.4.9 no fusion colour arrived at all, hence "kept the first one's colours".
 - **To check on the console:** the same Pokemon on the summary screen and in battle.
+
+### The reward shop's opening pause (1.5.2, 2026-12-26)
+
+Game 1.12.3.3, Phaser 4.3.0, a wave-122 run (6 Pokemon, 22 item icons), 5 rewards and 12 items for sale,
+desktop medians. On the Vita the opening took 0.39-0.66 s in one frame (1.4.x logs). Not measured on the
+console yet.
+
+| | before | 1.5.2 |
+|---|---|---|
+| choosing the rewards | 6.3 ms | 3.9 ms (8.5 without any of it) |
+| building the screen | 9.8 ms, same frame | ~4.5 ms, the next frame |
+| the 12 items for sale | (in the above) | ~0.4 ms a frame for 12 frames |
+| closing it | 6.3 ms | ~2.5 ms |
+
+- Choosing: the weights of the item pool ask the party for the same abilities, stats and speed order over
+  and over (orbs, weather rocks...): each answer is kept while the pool is weighed, as in an enemy's move
+  choice. 240 openings (waves, levels, HP, status, rerolls varied) gave the same offers and left the
+  random numbers in the same state with it on and off.
+- Building: a frame later than the choosing, and the items for sale (invisible for their first second)
+  one per frame. Whoever reads the list before it is complete gets all of it. Three openings, compared
+  object by object after the animations: identical, switched on and off.
+- Closing: the shop's item bar leaves the held items' icons out, so they were destroyed at the opening and
+  made again at the closing. They now wait undrawn and off the update list.
+- The CI run of 1.5.1 first failed on the download of Vita3K (HTTP error, before any test); it passed
+  when run again. `get_vita3k.sh` now retries.

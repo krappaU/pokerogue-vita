@@ -14,7 +14,7 @@ V3K=.cache/vita3k
 [ -x "$V3K/squashfs-root/AppRun" ] && [ "$(cat "$V3K/build.txt" 2>/dev/null)" = "$BUILD" ] && exit 0
 rm -rf "$V3K"
 mkdir -p "$V3K"
-curl -sfL -o "$V3K/Vita3K.AppImage" "https://github.com/Vita3K/Vita3K-builds/releases/download/$BUILD/Vita3K-x86_64.AppImage"
+curl -sfL --retry 5 --retry-delay 5 --retry-all-errors -o "$V3K/Vita3K.AppImage" "https://github.com/Vita3K/Vita3K-builds/releases/download/$BUILD/Vita3K-x86_64.AppImage"
 echo "$SHA256  $V3K/Vita3K.AppImage" | sha256sum -c --quiet
 chmod +x "$V3K/Vita3K.AppImage"
 (cd "$V3K" && ./Vita3K.AppImage --appimage-extract >/dev/null)

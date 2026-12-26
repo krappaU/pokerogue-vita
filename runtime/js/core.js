@@ -248,8 +248,22 @@
   // is loaded) and treasure count. A kept icon gets back what updateModifiers then sets afresh: shown,
   // without the two pointer listeners it adds again. One under a pointer is made anew (a new icon there
   // gets a pointerover, which shows the tooltip and the bar's overflow row). Icons not used again are
-  // destroyed.
-  const barStats = { kept: 0, made: 0 };
+  // destroyed, except on the player's bar those of items the player still has: the reward shop shows
+  // the bar without the held items' icons and brings all of them back when it closes (1.5.2; ~5 ms on
+  // the desktop each time). Those wait hidden, off the display and update lists.
+  const barStats = { kept: 0, made: 0, parked: 0 };
+  const parkedIcons = new WeakMap(); // bar -> Map(item -> icon)
+  const parkIcon = (icon) => {
+    icon.setVisible(false); // (nor under the pointer)
+    icon.removeFromDisplayList();
+    icon._pkrParked = true;
+    for (const o of icon.list || []) if (o.preUpdate) o.removeFromUpdateList();
+    barStats.parked++;
+  };
+  const unparkIcon = (icon) => {
+    icon._pkrParked = false;
+    for (const o of icon.list || []) if (o.preUpdate) o.addToUpdateList();
+  };
   Object.defineProperty(g, "__pkrModBarStats", { value: () => Object.assign({}, barStats) });
   const iconSig = (m, scene) => {
     const parts = [];
@@ -273,8 +287,14 @@
   };
   const pools = new WeakMap();
   Object.defineProperty(g, "__pkrModBarBegin", { value: (bar) => {
-    if (rt.keepBarIcons === false) { pools.delete(bar); return bar.removeAll(true); }
-    const pool = new Map();
+    const parked = parkedIcons.get(bar);
+    parkedIcons.delete(bar);
+    if (rt.keepBarIcons === false) {
+      pools.delete(bar);
+      if (parked) for (const icon of parked.values()) if (icon.scene) icon.destroy();
+      return bar.removeAll(true);
+    }
+    const pool = parked || new Map();
     for (const icon of bar.list) {
       if (icon && icon._pkrMod && !pool.has(icon._pkrMod)) pool.set(icon._pkrMod, icon);
       else if (icon) pool.set(icon, icon); // (not one of ours: destroyed at the end)
@@ -293,6 +313,7 @@
     if (kept && kept._pkrSig === sig && kept.scene && !hovered) {
       pool.delete(m);
       barStats.kept++;
+      if (kept._pkrParked) unparkIcon(kept);
       kept.setVisible(true);
       kept.off("pointerover"), kept.off("pointerout");
       return kept;
@@ -306,7 +327,16 @@
     const pool = pools.get(bar);
     if (!pool) return;
     pools.delete(bar);
-    for (const icon of pool.values()) if (icon.scene) icon.destroy();
+    const mine = bar.player && bar.scene && Array.isArray(bar.scene.modifiers) ? new Set(bar.scene.modifiers) : null;
+    let parked = null;
+    for (const [m, icon] of pool) {
+      if (!icon.scene) continue;
+      if (mine && icon._pkrMod === m && mine.has(m) && icon.removeFromDisplayList) {
+        if (!icon._pkrParked) parkIcon(icon);
+        (parked || (parked = new Map())).set(m, icon);
+      } else icon.destroy();
+    }
+    if (parked) parkedIcons.set(bar, parked);
   } });
   // The enemy's move choice (gamefix.c "enemy move choice remembers what it asks again"): within one
   // getNextMove, src/battle.c remembers the answers of the methods below per Pokemon and arguments,
@@ -485,15 +515,22 @@
   }
   // The reward shop's TM lists (gamefix.c "shop's TM lists worked out once"): kept from the first
   // __pkrShop part to the end of the last (or of the running code, should the game throw in between).
+  // Weighing the pool only asks things of the party too (abilities, stats, speed order: the orbs', the
+  // weather rocks' weights...), so within each part the answers above are kept as in a move choice.
   // Switch: __rt.keepShopTms = false.
+  const asking = (party, fn) => {
+    if (aiMemo || rt.aiMemo === false || !party || !party.length) return fn();
+    aiMemo = { speed: new Map(), orders: [] };
+    try { return keeping(party, fn); } finally { aiMemo = null; }
+  };
   {
     let lists = null; // Map(pokemon -> { arguments: list })
     const stats = { made: 0, kept: 0 };
     Object.defineProperty(g, "__pkrShopStats", { value: () => Object.assign({}, stats) });
-    Object.defineProperty(g, "__pkrShop", { value: (fn, last) => {
+    Object.defineProperty(g, "__pkrShop", { value: (party, fn, last) => {
       if (!lists && rt.keepShopTms !== false) { lists = new Map(); g.queueMicrotask(() => { lists = null; }); }
       let ok = false;
-      try { fn(); ok = true; } finally { if (last || !ok) lists = null; }
+      try { if (rt.keepShopTms !== false) asking(party, fn); else fn(); ok = true; } finally { if (last || !ok) lists = null; }
     } });
     Object.defineProperty(g, "__pkrTms", { value: (pokemon, a, b, c, fn) => {
       if (!lists) return fn();
@@ -503,6 +540,51 @@
       if (m[k]) stats.kept++;
       else { m[k] = fn(); stats.made++; }
       return m[k].slice();
+    } });
+  }
+  // The reward shop opened over several frames (gamefix.c): __pkrShopOpen shows the screen in the frame
+  // after the one that chose the rewards, if its phase is still the running one; __pkrShopItem makes one
+  // of the items for sale per frame (they are invisible until the game shows them ~1 s later). Whoever
+  // reads the screen's list of them (shopOptionsRows) before that gets all of it: the rest is made then.
+  // Switch: __rt.spreadShop = false.
+  {
+    const waiting = new Map(); // screen -> { items: functions, rows, making }
+    const stats = { deferred: 0, spread: 0, rest: 0 };
+    Object.defineProperty(g, "__pkrShopOpenStats", { value: () => Object.assign({}, stats) });
+    const make = (screen, w) => {
+      w.making = true;
+      try { w.items.shift()(); } finally {
+        w.making = false;
+        if (!w.items.length) {
+          waiting.delete(screen);
+          Object.defineProperty(screen, "shopOptionsRows", { value: w.rows, writable: true, enumerable: true, configurable: true });
+        }
+      }
+    };
+    const rest = (screen, w) => { while (w.items.length) stats.rest++, make(screen, w); };
+    let asked = false;
+    const ask = () => {
+      if (asked || !waiting.size) return;
+      asked = true;
+      g.requestAnimationFrame(() => {
+        asked = false;
+        try { for (const [screen, w] of waiting) stats.spread++, make(screen, w); } finally { ask(); }
+      });
+    };
+    Object.defineProperty(g, "__pkrShopOpen", { value: (phases, phase, open) => {
+      if (rt.spreadShop === false || phases.getCurrentPhase() !== phase) return open();
+      stats.deferred++;
+      g.requestAnimationFrame(() => { if (phases.getCurrentPhase() === phase) open(); });
+    } });
+    Object.defineProperty(g, "__pkrShopItem", { value: (screen, item) => {
+      let w = waiting.get(screen);
+      if (w) { w.items.push(item); return; }
+      if (rt.spreadShop === false || !Array.isArray(screen.shopOptionsRows)) return item();
+      waiting.set(screen, (w = { items: [item], rows: screen.shopOptionsRows, making: false }));
+      Object.defineProperty(screen, "shopOptionsRows", { enumerable: true, configurable: true,
+        get() { if (!w.making) rest(screen, w); return w.rows; },
+        set(v) { if (!w.making) rest(screen, w); w.rows = v; if (!w.items.length) screen.shopOptionsRows = v; } });
+      ask();
     } });
   }
   // Party screen slots kept between openings (gamefix.c "party slots kept"). A slot is put aside when

@@ -103,7 +103,13 @@
 // weight of every item in the pool, then picks the offered ones; each common, great and ultra TM entry
 // asks every party member for its compatible TMs (learnset, evolution and relearner moves sorted and
 // filtered), 6 Pokemon x 4-6 times: 43% of that work on the desktop. Nothing changes a Pokemon in
-// between, so within that one call js/core.js __pkrShop keeps each answer (a copy is given out).
+// between, so within that one call js/core.js __pkrShop keeps each answer (a copy is given out), and the
+// answers about abilities, stats and speed order as in an enemy's move choice (below).
+//
+// reward shop opened over several frames: choosing the rewards and building the screen (its 5 rewards
+// and 12 items for sale, ~2 texts and 3 objects each) ran in one frame: 0.4-0.6 s on the Vita. The
+// screen is now built in the next frame, and the items for sale, invisible for the first second, one per
+// frame after it (js/core.js __pkrShopOpen, __pkrShopItem).
 //
 // enemy move choice remembers what it asks again: EnemyPokemon.getNextMove (the AI of wild and
 // trainer Pokemon) weighs every usable move against every target with the game's damage formula,
@@ -379,9 +385,26 @@ static const fix FIXES[] = {
      NULL, "this.slotName=addTextObject(", 0, "loading-scene"},
     {"shop's TM lists worked out once",
      "this.isCopy||@1(@2,this.getPoolType(),this.rerollCount);let @3=this.getModifierCount();this.typeOptions=this.getModifierTypeOptions(@3);",
-     "globalThis.__pkrShop(()=>{this.isCopy||@1(@2,this.getPoolType(),this.rerollCount)},!1);let @3=this.getModifierCount();"
-     "globalThis.__pkrShop(()=>{this.typeOptions=this.getModifierTypeOptions(@3)},!0);",
+     "globalThis.__pkrShop(@2,()=>{this.isCopy||@1(@2,this.getPoolType(),this.rerollCount)},!1);let @3=this.getModifierCount();"
+     "globalThis.__pkrShop(@2,()=>{this.typeOptions=this.getModifierTypeOptions(@3)},!0);",
      NULL, "this.getModifierTypeOptions(", 0, "battle-scene"},
+    {"reward shop opened over several frames (screen)",
+     "default:return this.selectShopModifierOption(@1,@2,modifierSelectCallback)}};this.resetModifierSelect(modifierSelectCallback)}"
+     "selectRewardModifierOption(@1,@2){if(this.typeOptions.length===0)return @3.ui.clearText(),",
+     "default:return this.selectShopModifierOption(@1,@2,modifierSelectCallback)}};"
+     "globalThis.__pkrShopOpen(@3.phaseManager,this,()=>this.resetModifierSelect(modifierSelectCallback))}"
+     "selectRewardModifierOption(@1,@2){if(this.typeOptions.length===0)return @3.ui.clearText(),",
+     NULL, "selectShopModifierOption(", 0, "battle-scene"},
+    {"reward shop opened over several frames (items)",
+     "for(let @2=0;@2<@5.length;@2++){let @1=@2<7?0:1,@3=@2<7?@2:@2-7,@4=@5.slice(@1?7:0,@1?void 0:7),@6=@7.scaledCanvas.width/(@4.length+2),"
+     "@8=new ModifierOption(@6*(@3+1)+@6*.5,-@7.scaledCanvas.height/2-@7.game.canvas.height/32-(42-(28*@1-1)),@5[@2]);"
+     "@8.setScale(.375),@7.add.existing(@8),this.modifierContainer.add(@8),@1>=this.shopOptionsRows.length&&this.shopOptionsRows.push([]),"
+     "this.shopOptionsRows[@1].push(@8)}",
+     "for(let @2=0;@2<@5.length;@2++)globalThis.__pkrShopItem(this,()=>{let @1=@2<7?0:1,@3=@2<7?@2:@2-7,@4=@5.slice(@1?7:0,@1?void 0:7),@6=@7.scaledCanvas.width/(@4.length+2),"
+     "@8=new ModifierOption(@6*(@3+1)+@6*.5,-@7.scaledCanvas.height/2-@7.game.canvas.height/32-(42-(28*@1-1)),@5[@2]);"
+     "@8.setScale(.375),@7.add.existing(@8),this.modifierContainer.add(@8),@1>=this.shopOptionsRows.length&&this.shopOptionsRows.push([]),"
+     "this.shopOptionsRows[@1].push(@8)});",
+     NULL, "this.shopOptionsRows.push([])", 0, "battle-scene"},
     {"shop's TM lists worked out once (list)",
      "getCompatibleTms(@1=!1,@2=!1,@3=!1){let @4=new Set(",
      "getCompatibleTms(@1=!1,@2=!1,@3=!1){return globalThis.__pkrTms(this,@1,@2,@3,()=>this.__pkrCompatibleTms(@1,@2,@3))}"
