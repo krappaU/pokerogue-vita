@@ -33,9 +33,9 @@
       N.log("[storage] " + file + (why ? " unusable (" + why + ")" : " missing") + (kept ? ", kept as " + file + ".bad" : "") +
         (data ? "; loaded its backup" : "; no usable backup, starting empty"));
       // told once the game draws (a dialog over it)
-      if (N.notice) (rt.storageNotices || (rt.storageNotices = [])).push(data
-        ? "Some saved data (" + file + ") was damaged or missing.\nThe copy from just before the last save was loaded."
-        : "Some saved data (" + file + ") was damaged and couldn't be loaded.\nIt is kept as " + file + ".bad in " + N.dataDir + ".");
+      // (its text then: the language is only known once the storage is loaded, js/lang.js)
+      if (N.notice) (rt.storageNotices || (rt.storageNotices = [])).push(() => data
+        ? N.tr("save.restored", file) : N.tr("save.lost", file, N.dataDir + "/" + file + ".bad"));
     }
     return data || {};
   }
@@ -60,7 +60,7 @@
   }
   rt.frameHooks.push(() => {
     if (dirty.size) flush(false);
-    if (rt.storageNotices && rt.storageNotices.length) N.notice(rt.storageNotices.splice(0).join("\n\n"));
+    if (rt.storageNotices && rt.storageNotices.length) N.notice(rt.storageNotices.splice(0).map((f) => f()).join("\n\n"));
   });
   rt.flushStorage = () => flush(true);
 
@@ -74,6 +74,7 @@
         k = String(k);
         data.set(k, String(v));
         touch();
+        if (k === "prLang" && file && rt.onGameLang) rt.onGameLang(String(v));
         if (file && k.startsWith("sessionData") && N.gcAtSave) N.gcAtSave(); // the run saved (main.c gc_at_save)
       },
       removeItem(k) { data.delete(String(k)); touch(); },

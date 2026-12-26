@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include <psp2/appmgr.h>
+#include <psp2/apputil.h>
 #include <psp2/audioout.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/ctrl.h>
@@ -16,6 +17,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
+#include <psp2/system_param.h>
 #include <psp2/touch.h>
 #include <vitaGL.h>
 
@@ -58,7 +60,7 @@ extern char vgl_shader_dump_path[256]; // vitaGL, patches/vitagl-0002
 static int back_mid_x = 960, back_mid_y = 498;
 
 // A message on the screen before vitaGL is up (it can't start without the shader compiler): drawn
-// straight into a display buffer with the 8x8 font, until a button is pressed or config.txt's
+// straight into a display buffer, until a button is pressed or config.txt's
 // fatal_wait seconds pass (fatal_wait=0: not shown). Without it the app closed back to LiveArea with
 // the reason only in the log (review-2026-10.md, finding 5). Vita3K (build 4201) crashes on its own
 // side presenting a display buffer without libgxm, so the emulator boot check sets fatal_wait=0.
@@ -72,15 +74,11 @@ static void show_fatal(const char *text) {
     uint8_t *px = base;
     static const uint8_t bg[4] = {24, 24, 34, 255}, fg[4] = {255, 255, 255, 255}, dim[4] = {170, 170, 190, 255};
     for (size_t i = 0; i < (size_t)W * H; i++) memcpy(px + i * 4, bg, 4);
-    int y = 120;
-    for (const char *p = text; *p;) {
-        char line[64];
-        size_t n = strcspn(p, "\n");
-        snprintf(line, sizeof line, "%.*s", (int)(n < 60 ? n : 60), p);
-        overlay_blit_text(px, W, H, 40, y, line, 2, y == 120 ? fg : dim);
-        y += 24;
-        p += n + (p[n] ? 1 : 0);
-    }
+    ui_line lines[32];
+    int scale = 2, n = ui_wrap(text, (W - 80) / 2, lines, 32);
+    if (n * UI_LINE * 2 > H - 40) scale = 1, n = ui_wrap(text, W - 240, lines, 32);
+    for (int i = 0, y = (H - n * UI_LINE * scale) / 2; i < n; i++, y += UI_LINE * scale)
+        ui_text(px, W, H, scale == 2 ? 40 : 120, y, lines[i].s, lines[i].len, scale, i == 0 ? fg : dim);
     SceDisplayFrameBuf fb = {.size = sizeof fb, .base = base, .pitch = W, .pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
                              .width = W, .height = H};
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
@@ -98,6 +96,33 @@ static void show_fatal(const char *text) {
     sceKernelFreeMemBlock(block);
 }
 
+// The console's language (Settings > Language) as the game names it. The ones the game doesn't have
+// (Dutch, Finnish, Norwegian) are left to English.
+const char *plat_language(void) {
+    static const struct { int id; const char *code; } known[] = {
+        {SCE_SYSTEM_PARAM_LANG_JAPANESE, "ja"},      {SCE_SYSTEM_PARAM_LANG_ENGLISH_US, "en"},    {SCE_SYSTEM_PARAM_LANG_FRENCH, "fr"},
+        {SCE_SYSTEM_PARAM_LANG_SPANISH, "es-ES"},    {SCE_SYSTEM_PARAM_LANG_GERMAN, "de"},        {SCE_SYSTEM_PARAM_LANG_ITALIAN, "it"},
+        {SCE_SYSTEM_PARAM_LANG_DUTCH, "nl"},         {SCE_SYSTEM_PARAM_LANG_PORTUGUESE_PT, "pt-BR"}, // the nearest the game has
+        {SCE_SYSTEM_PARAM_LANG_RUSSIAN, "ru"},       {SCE_SYSTEM_PARAM_LANG_KOREAN, "ko"},        {SCE_SYSTEM_PARAM_LANG_CHINESE_T, "zh-Hant"},
+        {SCE_SYSTEM_PARAM_LANG_CHINESE_S, "zh-Hans"}, {SCE_SYSTEM_PARAM_LANG_FINNISH, "fi"},      {SCE_SYSTEM_PARAM_LANG_SWEDISH, "sv"},
+        {SCE_SYSTEM_PARAM_LANG_DANISH, "da"},        {SCE_SYSTEM_PARAM_LANG_NORWEGIAN, "nb"},     {SCE_SYSTEM_PARAM_LANG_POLISH, "pl"},
+        {SCE_SYSTEM_PARAM_LANG_PORTUGUESE_BR, "pt-BR"}, {SCE_SYSTEM_PARAM_LANG_ENGLISH_GB, "en"}, {SCE_SYSTEM_PARAM_LANG_TURKISH, "tr"},
+    };
+    SceAppUtilInitParam init;
+    SceAppUtilBootParam boot;
+    memset(&init, 0, sizeof init), memset(&boot, 0, sizeof boot);
+    sceAppUtilInit(&init, &boot); // (fails when already up: reading the setting tells)
+    int id = -1, rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &id);
+    if (rc < 0) {
+        host_log("[lang] the console's language can't be read (0x%08x)", rc);
+        return "";
+    }
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].id == id) return known[i].code;
+    host_log("[lang] unknown language id %d", id);
+    return "";
+}
+
 bool plat_init(int w, int h) {
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(222);
@@ -110,13 +135,7 @@ bool plat_init(int w, int h) {
     if (!shacccg) {
         host_log("libshacccg.suprx not found in ur0:data/ or ur0:data/external/. "
                  "Install it (e.g. with PIB-Configuration-Tool) to compile shaders.");
-        show_fatal("PokeRogue can't start: Sony's shader compiler is missing.\n\n"
-                   "The app needs libshacccg.suprx in ur0:data/\n"
-                   "(or ur0:data/external/). It comes from your own\n"
-                   "console's files and can't be included with the app.\n"
-                   "Install it with ShaRKBR33D (or PIB-Configuration-Tool),\n"
-                   "then start PokeRogue again.\n\n"
-                   "Press any button to exit.");
+        show_fatal(tr(T_FATAL_COMPILER));
         return false;
     }
 #ifdef PKR_DEBUG

@@ -339,6 +339,9 @@ typedef struct {
     bool bold, italic;
     bool latin; // its unicode-range covers basic Latin (CJK-only faces share family names)
     uint64_t range; // hash of its unicode-range
+    uint32_t span[12][2]; // the range's parts, when it is one of non-Latin characters
+    int spans;
+    float scale; // its size-adjust
     plutovg_font_face_t *face;
 } font_entry;
 
@@ -440,7 +443,7 @@ static bool face_has(plutovg_font_face_t *face, uint32_t cp) {
     return true;
 }
 
-// registerFont(family, ArrayBuffer, bold, italic, coversLatin, unicodeRange) -> bool
+// registerFont(family, ArrayBuffer, bold, italic, coversLatin, unicodeRange, sizeAdjust) -> bool
 static JSValue n_register_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *fam = JS_ToCString(ctx, argv[0]);
     size_t len = 0;
@@ -479,7 +482,15 @@ static JSValue n_register_font(JSContext *ctx, JSValueConst this_val, int argc, 
             e.latin = argc <= 4 || JS_ToBool(ctx, argv[4]);
             const char *range = argc > 5 ? JS_ToCString(ctx, argv[5]) : NULL;
             e.range = range ? fnv1a((const uint8_t *)range, strlen(range)) : 0;
+            for (const char *q = e.latin ? NULL : range; q && (q = strstr(q, "U+")) && e.spans < 12; e.spans++) {
+                char *end;
+                e.span[e.spans][0] = e.span[e.spans][1] = strtoul(q += 2, &end, 16);
+                if (*end == '-') e.span[e.spans][1] = strtoul(end + 1, NULL, 16);
+            }
             JS_FreeCString(ctx, range);
+            double scale = 1;
+            if (argc > 6) JS_ToFloat64(ctx, &scale, argv[6]);
+            e.scale = scale > 0 ? (float)scale : 1;
             font_entry *f = NULL;
             for (int i = 0; i < n_fonts && !f; i++)
                 if (!strcmp(fonts[i].family, e.family) && fonts[i].bold == e.bold && fonts[i].italic == e.italic &&
@@ -754,12 +765,21 @@ static JSValue n_font_info(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_NewString(ctx, out);
 }
 
-// Per-character font fallback, as browsers do: a character the canvas's face has no glyph for is
-// drawn with another registered face that has one, from the same family first (the game's
-// unicode-range faces for CJK, Thai, Devanagari), then any (PokeRogue's text now uses U+F000 for
-// "Lv", which only the newer copy of its font has).
-static plutovg_font_face_t *face_for(c2d *c, uint32_t cp) {
-    if (cp < 0x80 || face_has(c->face, cp)) return c->face; // (ASCII: the game's fonts all have it)
+// Per-character fonts, as in browsers: a face of the canvas's family declared for a range with this
+// character comes first (the game's Thai, Devanagari and Chinese faces, with their own size: *scale),
+// then the canvas's own, then any other with a glyph for it, from the same family first (PokeRogue's
+// text uses U+F000 for "Lv", which only the newer copy of its font has).
+static plutovg_font_face_t *face_for(c2d *c, uint32_t cp, float *scale) {
+    *scale = 1;
+    if (cp < 0x80) return c->face; // (ASCII: the game's fonts all have it)
+    for (int i = n_fonts - 1; i >= 0; i--)
+        for (int k = 0; k < fonts[i].spans; k++)
+            if (cp >= fonts[i].span[k][0] && cp <= fonts[i].span[k][1] && !strcmp(fonts[i].family, c->family) &&
+                face_has(fonts[i].face, cp)) {
+                *scale = fonts[i].scale;
+                return fonts[i].face;
+            }
+    if (face_has(c->face, cp)) return c->face;
     for (int pass = 0; pass < 2; pass++)
         for (int i = n_fonts - 1; i >= 0; i--)
             if ((pass || !strcmp(fonts[i].family, c->family)) && fonts[i].face != c->face && face_has(fonts[i].face, cp))
@@ -777,77 +797,75 @@ static uint32_t utf8_next(const char *s, size_t len, size_t *i) {
     return c;
 }
 
-// Splits s into runs of one face: calls fn(face, start, end, closure) for each; returns false (no
-// call) when the canvas's own face covers it all. Plain ASCII never needs another face.
-typedef void (*run_fn)(c2d *c, plutovg_font_face_t *face, const char *s, size_t n, void *closure);
-static bool for_each_run(c2d *c, const char *s, size_t len, run_fn fn, void *closure) {
-    size_t i = 0;
-    while (i < len && (uint8_t)s[i] < 0x80) i++;
-    if (i == len) return false;
-    bool other = false;
-    for (size_t j = 0; j < len;) {
-        size_t k = j;
-        if (face_for(c, utf8_next(s, len, &k)) != c->face) {
-            other = true;
-            break;
-        }
-        j = k;
-    }
-    if (!other) return false;
-    size_t start = 0;
-    plutovg_font_face_t *cur = NULL;
-    for (size_t j = 0; j < len;) {
-        size_t k = j;
-        plutovg_font_face_t *f = face_for(c, utf8_next(s, len, &k));
-        if (cur && f != cur) {
-            fn(c, cur, s + start, j - start, closure);
-            start = j;
-        }
-        cur = f;
-        j = k;
-    }
-    if (cur) fn(c, cur, s + start, len - start, closure);
-    return true;
-}
+// Thai vowels and tone marks above and below a letter. The game's Thai fonts give them a width and no
+// positioning tables; browsers then draw them pulled back by that width, over the letter before.
+static bool thai_mark(uint32_t c) { return c == 0x0E31 || (c >= 0x0E34 && c <= 0x0E3A) || (c >= 0x0E47 && c <= 0x0E4E); }
 
-// Whether the canvas's own face draws all of s (what for_each_run checks before splitting).
-static bool one_face(c2d *c, const char *s, size_t len) {
+// Whether s needs its glyphs placed one by one (place_text): any from a face other than the canvas's
+// own, or Thai or Devanagari.
+static bool needs_placing(c2d *c, const char *s, size_t len) {
     size_t i = 0;
     while (i < len && (uint8_t)s[i] < 0x80) i++;
-    for (size_t j = i; j < len;) {
-        size_t k = j;
-        if (face_for(c, utf8_next(s, len, &k)) != c->face) return false;
-        j = k;
+    while (i < len) {
+        uint32_t cp = utf8_next(s, len, &i);
+        float scale;
+        if ((cp >= 0x0900 && cp < 0x0980) || (cp >= 0x0E00 && cp < 0x0E80) || face_for(c, cp, &scale) != c->face || scale != 1)
+            return true;
     }
-    return true;
+    return false;
 }
 
 typedef struct {
-    float x, y;
-    bool stroke;
-} draw_run_state;
-static void draw_run(c2d *c, plutovg_font_face_t *face, const char *s, size_t n, void *closure) {
-    draw_run_state *st = closure;
-    plutovg_canvas_set_font(c->canvas, face, c->font_size);
-    st->x += st->stroke ? plutovg_canvas_stroke_text(c->canvas, s, (int)n, PLUTOVG_TEXT_ENCODING_UTF8, st->x, st->y)
-                        : plutovg_canvas_fill_text(c->canvas, s, (int)n, PLUTOVG_TEXT_ENCODING_UTF8, st->x, st->y);
-}
+    plutovg_font_face_t *face;
+    float size, x; // x: from the start of the text
+    uint32_t cp;
+} placed_glyph;
+static placed_glyph *placed;
+static int placed_cap;
 
-typedef struct {
-    float width, minx, maxx;
-    bool any;
-} measure_run_state;
-static void measure_run(c2d *c, plutovg_font_face_t *face, const char *s, size_t n, void *closure) {
-    measure_run_state *st = closure;
-    plutovg_rect_t e = {0};
-    float w = plutovg_font_face_text_extents(face, c->font_size, s, (int)n, PLUTOVG_TEXT_ENCODING_UTF8, &e);
-    if (e.w > 0 || e.h > 0) {
-        float a = st->width + e.x, b = st->width + e.x + e.w;
-        if (!st->any || a < st->minx) st->minx = a;
-        if (!st->any || b > st->maxx) st->maxx = b;
-        st->any = true;
+// Places s's glyphs as browsers do for fonts without layout tables (what the game's are): the order
+// of the characters changes in two cases, and Thai marks take no width. Returns how many, in
+// placed[]; -1: no memory.
+static int place_text(c2d *c, const char *s, size_t len, float *width) {
+    if ((int)len * 2 > placed_cap) { // (Thai AM becomes two)
+        placed_glyph *p = realloc(placed, len * 2 * sizeof *p);
+        if (!p) return -1;
+        placed = p;
+        placed_cap = (int)len * 2;
     }
-    st->width += w;
+    int n = 0;
+    for (size_t i = 0; i < len;) {
+        uint32_t cp = utf8_next(s, len, &i);
+        int at = n;
+        if (cp == 0x0E33) { // SARA AM: a ring over the letter, under its tone mark, then AA
+            while (at > 0 && thai_mark(placed[at - 1].cp) && !(placed[at - 1].cp >= 0x0E38 && placed[at - 1].cp <= 0x0E3A)) at--;
+            memmove(&placed[at + 1], &placed[at], (size_t)(n - at) * sizeof *placed);
+            placed[at].cp = 0x0E4D;
+            at = ++n;
+            cp = 0x0E32;
+        } else if (cp == 0x093F && n) { // Devanagari I is written before its consonant (and that one's dot)
+            if (placed[at - 1].cp == 0x093C && at > 1) at--;
+            uint32_t b = placed[at - 1].cp;
+            if ((b >= 0x0915 && b <= 0x0939) || (b >= 0x0958 && b <= 0x095F)) at--;
+            else at = n;
+            memmove(&placed[at + 1], &placed[at], (size_t)(n - at) * sizeof *placed);
+        }
+        placed[at].cp = cp;
+        n++;
+    }
+    float x = 0;
+    for (int i = 0; i < n; i++) {
+        placed_glyph *g = &placed[i];
+        float scale, adv = 0;
+        g->face = face_for(c, g->cp, &scale);
+        g->size = c->font_size * scale;
+        plutovg_font_face_get_glyph_metrics(g->face, g->size, g->cp, &adv, NULL, NULL);
+        bool mark = thai_mark(g->cp);
+        g->x = mark ? x - adv : x;
+        if (!mark) x += adv;
+    }
+    *width = x;
+    return n;
 }
 
 // ---- Glyph cache (1.1.17). plutovg fills text as one path of every glyph's outline, rasterized
@@ -860,8 +878,8 @@ static void measure_run(c2d *c, plutovg_font_face_t *face, const char *s, size_t
 // pixel, from the edges in it), with one exception: plutovg's own edges move by a rounding step
 // with where the text is (its points are floats), so a curved outline can differ by one level of
 // coverage on the odd edge pixel (tests/smoke: 2 of ~4000 inked pixels with a test font). A line
-// where two glyphs share a column, a transform other than a translation, a clip or a glyph from a
-// fallback face is drawn by plutovg as before. config: none; N.setGlyphCache(false) turns it off.
+// where two glyphs share a column, a transform other than a translation or a clip is drawn by plutovg
+// as before; glyphs placed one by one (place_text) are blended in turn where they share columns. config: none; N.setGlyphCache(false) turns it off.
 typedef struct {
     plutovg_font_face_t *face; // NULL: free slot
     float size, fx, fy;
@@ -953,15 +971,40 @@ static glyph_entry *glyph_get(plutovg_font_face_t *face, float size, uint32_t cp
     return g;
 }
 
+static bool gc_usable(plutovg_state_t *st) {
+    const plutovg_matrix_t *m = &st->matrix;
+    return gc_on && !st->clipping && m->a == 1 && m->b == 0 && m->c == 0 && m->d == 1;
+}
+
+// Adds a glyph's spans to gc_line, moved to its pixel and cut to the canvas.
+static void line_add(const glyph_entry *g, int ix, int iy, int W, int H) {
+    plutovg_array_ensure(gc_line.spans, g->n);
+    plutovg_span_t *out = gc_line.spans.data + gc_line.spans.size;
+    for (int k = 0; k < g->n; k++) {
+        const plutovg_span_t *sp = &g->spans[k];
+        int yy = iy + sp->y, a = ix + sp->x, b = a + sp->len;
+        if (yy < 0 || yy >= H) continue;
+        if (a < 0) a = 0;
+        if (b > W) b = W;
+        if (b <= a) continue;
+        *out++ = (plutovg_span_t){a, b - a, yy, sp->coverage};
+    }
+    gc_line.spans.size = (int)(out - gc_line.spans.data);
+}
+
+static void line_blend(plutovg_canvas_t *cv) {
+    gc_line.w = gc_line.h = -1;
+    plutovg_blend(cv, &gc_line);
+    plutovg_span_buffer_reset(&gc_line);
+}
+
 // fillText of s with the canvas's own face from the glyph cache; false: plutovg draws it (nothing
 // was drawn here).
 static bool fill_text_cached(c2d *c, const char *s, size_t len, float x, float y) {
     plutovg_canvas_t *cv = c->canvas;
     plutovg_state_t *st = cv->state;
     const plutovg_matrix_t *m = &st->matrix;
-    if (!gc_on || st->clipping || m->a != 1 || m->b != 0 || m->c != 0 || m->d != 1 || !st->font_face ||
-        !(st->font_size > 0 && st->font_size < 4096))
-        return false;
+    if (!gc_usable(st) || !st->font_face || !(st->font_size > 0 && st->font_size < 4096)) return false;
     // Device position = user position + the translation, as plutovg's rasterizer maps each point.
     float dy = y + m->f, iyf = floorf(dy), fy = dy - iyf;
     if (!(fabsf(iyf) < 1e6f)) return false;
@@ -981,26 +1024,47 @@ static bool fill_text_cached(c2d *c, const char *s, size_t len, float x, float y
             int ix = (int)ixf;
             if (ix + g->x0 < end) return false; // shares a column with an earlier glyph
             end = ix + g->x1;
-            plutovg_array_ensure(gc_line.spans, g->n);
-            plutovg_span_t *out = gc_line.spans.data + gc_line.spans.size;
-            for (int k = 0; k < g->n; k++) {
-                const plutovg_span_t *sp = &g->spans[k];
-                int yy = iy + sp->y, a = ix + sp->x, b = a + sp->len;
-                if (yy < 0 || yy >= H) continue;
-                if (a < 0) a = 0;
-                if (b > W) b = W;
-                if (b <= a) continue;
-                *out++ = (plutovg_span_t){a, b - a, yy, sp->coverage};
-            }
-            gc_line.spans.size = (int)(out - gc_line.spans.data);
+            line_add(g, ix, iy, W, H);
         }
         advance += g->advance;
     }
-    gc_line.w = gc_line.h = -1;
-    plutovg_blend(cv, &gc_line);
+    line_blend(cv);
     plutovg_canvas_new_path(cv); // as plutovg_canvas_fill_text leaves it
     gc_lines++;
     return true;
+}
+
+// fillText / strokeText of the n glyphs in placed[], from the cache where it can.
+static void draw_placed(c2d *c, int n, float x, float y, bool stroke) {
+    plutovg_canvas_t *cv = c->canvas;
+    plutovg_state_t *st = cv->state;
+    float dy = y + st->matrix.f, iyf = floorf(dy);
+    bool cached = !stroke && gc_usable(st) && fabsf(iyf) < 1e6f;
+    int end = INT_MIN;
+    plutovg_span_buffer_reset(&gc_line);
+    for (int i = 0; i < n; i++) {
+        const placed_glyph *p = &placed[i];
+        float dx = x + p->x + st->matrix.e, ixf = floorf(dx);
+        glyph_entry *g = cached && fabsf(ixf) < 1e6f && p->size > 0 && p->size < 4096
+                             ? glyph_get(p->face, p->size, p->cp, dx - ixf, dy - iyf, st->winding) : NULL;
+        if (!g) {
+            plutovg_canvas_set_font(cv, p->face, p->size);
+            if (stroke) plutovg_canvas_stroke_text(cv, &p->cp, 1, PLUTOVG_TEXT_ENCODING_UTF32, x + p->x, y);
+            else plutovg_canvas_fill_text(cv, &p->cp, 1, PLUTOVG_TEXT_ENCODING_UTF32, x + p->x, y);
+        } else if (g->n) {
+            if ((int)ixf + g->x0 < end) {
+                line_blend(cv);
+                end = INT_MIN;
+            }
+            if ((int)ixf + g->x1 > end) end = (int)ixf + g->x1;
+            line_add(g, (int)ixf, (int)iyf, cv->surface->width, cv->surface->height);
+        }
+    }
+    if (gc_line.spans.size) line_blend(cv);
+    plutovg_canvas_new_path(cv);
+    plutovg_canvas_set_font(cv, c->face, c->font_size);
+    if (cached) gc_lines++;
+    else gc_plain++;
 }
 
 static JSValue text_op(JSContext *ctx, JSValueConst this_val, JSValueConst *argv, bool stroke) {
@@ -1010,23 +1074,18 @@ static JSValue text_op(JSContext *ctx, JSValueConst this_val, JSValueConst *argv
     const char *s = JS_ToCStringLen(ctx, &len, argv[0]);
     if (!s) return JS_EXCEPTION;
     len = fix_spaces((char *)s, len);
-    draw_run_state st = {F(1), F(2), stroke};
     if (stroke) use_stroke(c);
     else use_fill(c);
-    if (!stroke && c->canvas->state->font_face == c->face) {
-        if (one_face(c, s, len) && fill_text_cached(c, s, len, st.x, st.y)) {
-            JS_FreeCString(ctx, s);
-            return JS_UNDEFINED;
-        }
-        gc_plain++;
-    }
-    if (for_each_run(c, s, len, draw_run, &st)) {
-        plutovg_canvas_set_font(c->canvas, c->face, c->font_size);
+    float x = F(1), y = F(2), width;
+    int n = needs_placing(c, s, len) ? place_text(c, s, len, &width) : -1;
+    if (n >= 0) {
+        draw_placed(c, n, x, y, stroke);
     } else if (stroke) {
-        plutovg_canvas_stroke_text(c->canvas, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, F(1), F(2));
-    } else {
+        plutovg_canvas_stroke_text(c->canvas, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
+    } else if (c->canvas->state->font_face != c->face || !fill_text_cached(c, s, len, x, y)) {
+        gc_plain++;
         use_fill(c);
-        plutovg_canvas_fill_text(c->canvas, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, F(1), F(2));
+        plutovg_canvas_fill_text(c->canvas, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
     }
     JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
@@ -1048,13 +1107,20 @@ CFN(c_measure_text) {
             return JS_EXCEPTION;
         }
         len = fix_spaces((char *)s, len);
-        measure_run_state ms = {0};
-        if (for_each_run(c, s, len, measure_run, &ms)) {
-            width = ms.width;
-            ext.x = ms.any ? ms.minx : 0, ext.w = ms.any ? ms.maxx - ms.minx : 0;
-        } else {
-            width = plutovg_font_face_text_extents(c->face, c->font_size, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, &ext);
+        int n = needs_placing(c, s, len) ? place_text(c, s, len, &width) : -1;
+        float lo = 0, hi = 0;
+        bool any = false;
+        for (int i = 0; i < n; i++) {
+            plutovg_rect_t e = {0};
+            plutovg_font_face_get_glyph_metrics(placed[i].face, placed[i].size, placed[i].cp, NULL, NULL, &e);
+            if (!(e.w > 0 || e.h > 0)) continue;
+            float l = placed[i].x + e.x, r = l + e.w;
+            lo = any && lo < l ? lo : l;
+            hi = any && hi > r ? hi : r;
+            any = true;
         }
+        if (n >= 0) ext.x = lo, ext.w = hi - lo;
+        else width = plutovg_font_face_text_extents(c->face, c->font_size, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8, &ext);
         plutovg_font_face_get_metrics(c->face, c->font_size, &ascent, &descent, &gap, NULL);
         JS_FreeCString(ctx, s);
     }
@@ -1365,7 +1431,7 @@ void canvas_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "decodeImagePoll", JS_NewCFunction(ctx, n_decode_image_poll, "decodeImagePoll", 0));
     JS_SetPropertyStr(ctx, native, "imageMemory", JS_NewCFunction(ctx, n_image_memory, "imageMemory", 0));
     JS_SetPropertyStr(ctx, native, "imageTrim", JS_NewCFunction(ctx, n_image_trim, "imageTrim", 1));
-    JS_SetPropertyStr(ctx, native, "registerFont", JS_NewCFunction(ctx, n_register_font, "registerFont", 5));
+    JS_SetPropertyStr(ctx, native, "registerFont", JS_NewCFunction(ctx, n_register_font, "registerFont", 7));
     JS_SetPropertyStr(ctx, native, "createCanvas2D", JS_NewCFunction(ctx, n_create_canvas, "createCanvas2D", 2));
     JS_SetPropertyStr(ctx, native, "setCanvasRelease", JS_NewCFunction(ctx, n_set_canvas_release, "setCanvasRelease", 1));
     JS_SetPropertyStr(ctx, native, "canvasStats", JS_NewCFunction(ctx, n_canvas_stats, "canvasStats", 0));

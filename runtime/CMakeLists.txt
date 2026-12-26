@@ -63,7 +63,16 @@ target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
 target_compile_definitions(miniz PUBLIC MINIZ_NO_TIME)  # changes struct layouts: users must agree
 target_compile_options(miniz PRIVATE -w)
 
-set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/fastpath4.c src/battle.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c)
+set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/fastpath4.c src/battle.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c src/lang.c)
+# The app's own texts and the glyphs they use.
+set(UI_LANG_H ${CMAKE_CURRENT_BINARY_DIR}/generated/ui_lang.h)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
+file(GLOB UI_LANG_TXT CONFIGURE_DEPENDS lang/*.txt)
+add_custom_command(OUTPUT ${UI_LANG_H}
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_lang.py ${UI_LANG_H}
+  DEPENDS scripts/make_lang.py ${UI_LANG_TXT} third_party/unifont/unifont.hex.gz)
+list(APPEND RT_SRC ${UI_LANG_H})
+include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 # fastpath4.c reproduces Phaser 4's float32 matrix math bit for bit: every store to a float must
 # round, and no multiply-add may be fused. GCC 12's vectoriser (on at -O2) dropped a float rounding
 # between two packed steps (a container's rotate and scale): children of a rotated container came

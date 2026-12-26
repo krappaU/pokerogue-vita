@@ -14,30 +14,29 @@
 #include "gles.h"
 #include "host.h"
 
-#define W 600
+#define W 800
 #define H_MAX 540
 #define BOX_X 24
 #define BOX_W (W - 2 * BOX_X)
 #define BOX_Y0 70
-// Two options: tall boxes with two description lines; more (an offline update, the benchmark, the
-// toggles below): compact ones with one line.
-static bool compact(int n, int t) { return n > 2 || t > 0; }
-static int box_h(int n, int t) { return compact(n, t) ? 58 : 96; }
-static int box_gap(int n, int t) { return compact(n, t) ? 10 : 16; }
-static int box_y(int i, int n, int t) { return BOX_Y0 + i * (box_h(n, t) + box_gap(n, t)); }
+// Each mode: its name, and a line about it below.
+#define BOX_H 60
+#define BOX_GAP 8
+static int box_y(int i) { return BOX_Y0 + i * (BOX_H + BOX_GAP); }
 
 enum { M_ONLINE, M_OFFLINE, M_DOWNLOAD, M_UPDATE, M_BENCH };
 
 typedef struct {
-    const char *label, *key;
+    const char *label, *key; // no label: `text`, in the player's language
     bool *v;
     bool inverted; // the field says "off" (no_*)
+    int text;
 } toggle;
 static const toggle toggles[] = {
-    {"30 fps lock (L+R+Square)", "fps30", &g_cfg.fps30, false},
+    {NULL, "fps30", &g_cfg.fps30, false, T_START_FPS30},
 #ifndef PKR_DEBUG
     // config.txt log=1 (for bug reports, README): turned on, it starts log.txt at once
-    {"Write a log (log.txt)", "log", &g_cfg.log, false},
+    {NULL, "log", &g_cfg.log, false, T_START_LOG},
 #endif
 #ifdef PKR_DEBUG
     {"Game fixes (gamefix)", "gamefix", &g_cfg.no_gamefix, true},
@@ -56,13 +55,13 @@ static bool toggle_on(int i) { return *toggles[i].v != toggles[i].inverted; }
 #define TOG_H 22 // ten toggles and four modes still fit the 544-pixel screen
 #define TOG_GAP 4
 #define TOG_W ((BOX_W - 10) / 2)
-static int tog_y0(int n) { return box_y(n, n, N_TOGGLES) + 8; }
+static int tog_y0(int n) { return box_y(n) + 6; }
 static void tog_rect(int i, int n, int *x, int *y) { *x = BOX_X + (i % 2) * (TOG_W + 10), *y = tog_y0(n) + (i / 2) * (TOG_H + TOG_GAP); }
 static int img_h(int n) {
-    return tog_y0(n) + (N_TOGGLES + 1) / 2 * (TOG_H + TOG_GAP) - TOG_GAP + 56;
+    return tog_y0(n) + (N_TOGGLES + 1) / 2 * (TOG_H + TOG_GAP) - TOG_GAP + 54;
 }
 
-static uint8_t img[W * H_MAX * 4];
+static uint8_t *img; // W x H_MAX, while the start screen is up
 static int H;
 
 static void fill(int x, int y, int w, int h, const uint8_t c[4]) {
@@ -75,17 +74,14 @@ static void frame_rect(int x, int y, int w, int h, int t, const uint8_t c[4]) {
     fill(x, y, w, t, c), fill(x, y + h - t, w, t, c), fill(x, y, t, h, c), fill(x + w - t, y, t, h, c);
 }
 
-static void text(int x, int y, const char *s, int scale, const uint8_t c[4]) { overlay_blit_text(img, W, H, x, y, s, scale, c); }
+static void text(int x, int y, const char *s, int scale, const uint8_t c[4]) { ui_text(img, W, H, x, y, s, -1, scale, c); }
 
 // What runs in the background while the start screen is up (the previous log going to the log
 // server in test builds, the offline release check), shown in place of the help line: the screen
 // waited on them without a word before (up to ~30 s on busy Wi-Fi).
 static const char *status_text(void) {
     bool up = dev_upload_active(), check = offline_check_active();
-    return up && check ? "Sending the last session's log, checking for updates..."
-           : up      ? "Sending the last session's log to the log server..."
-           : check   ? "Checking for a new offline game release..."
-                     : "";
+    return up && check ? tr(T_START_SENDING_CHECKING) : up ? tr(T_START_SENDING) : check ? tr(T_START_CHECKING) : "";
 }
 
 static void render(int sel, const int *modes, int n, const char *offline_version, const char *update, const char *status) {
@@ -95,42 +91,21 @@ static void render(int sel, const int *modes, int n, const char *offline_version
     H = img_h(n);
     fill(0, 0, W, H, bg);
     frame_rect(0, 0, W, H, 3, red);
-    text(BOX_X, 24, "PokeRogue", 3, fg);
-    char line1[120], line2[120];
-    bool small = compact(n, N_TOGGLES);
+    text(BOX_X, 16, "PokeRogue", 3, fg);
+    char line[400];
     for (int i = 0; i < n; i++) {
-        int y = box_y(i, n, N_TOGGLES);
+        int y = box_y(i);
         bool s = i == sel;
-        fill(BOX_X, y, BOX_W, box_h(n, N_TOGGLES), s ? hi : box);
+        fill(BOX_X, y, BOX_W, BOX_H, s ? hi : box);
         const uint8_t *tc = s ? dark : fg;
-        const char *title, *a, *b;
-        if (modes[i] == M_ONLINE) {
-            title = "Play online";
-            a = "pokerogue.net: your account and cloud saves.";
-            b = "Needs Wi-Fi; downloads the game as you play.";
-        } else if (modes[i] == M_OFFLINE) {
-            title = "Play offline";
-            snprintf(line1, sizeof line1, "The game on the memory card (version %s).", offline_version);
-            a = line1;
-            b = "No login; saves stay on this Vita.";
-        } else if (modes[i] == M_DOWNLOAD) {
-            title = "Download offline game";
-            a = small ? "About 530 MB to the memory card; no login, no downloads in game."
-                      : "About 530 MB to the memory card, played straight";
-            b = "from the download: no login, no downloads in game.";
-        } else if (modes[i] == M_UPDATE) {
-            title = "Update offline game";
-            snprintf(line2, sizeof line2, "Version %s is out. About 530 MB; saves are kept.", update);
-            a = line2;
-            b = NULL;
-        } else {
-            title = "Shader benchmark";
-            a = "GPU time of the game's shaders; the log is sent by itself.";
-            b = NULL;
-        }
-        text(BOX_X + 16, y + (small ? 10 : 14), title, 2, tc);
-        text(BOX_X + 16, y + (small ? 36 : 44), a, 1, tc);
-        if (!small && b) text(BOX_X + 16, y + 60, b, 1, tc);
+        const char *title, *a;
+        if (modes[i] == M_ONLINE) title = tr(T_START_ONLINE), a = tr(T_START_ONLINE_DESC);
+        else if (modes[i] == M_OFFLINE) title = tr(T_START_OFFLINE), a = tr_fmt(line, sizeof line, T_START_OFFLINE_DESC, offline_version);
+        else if (modes[i] == M_DOWNLOAD) title = tr(T_START_DOWNLOAD), a = tr(T_START_DOWNLOAD_DESC);
+        else if (modes[i] == M_UPDATE) title = tr(T_START_UPDATE), a = tr_fmt(line, sizeof line, T_START_UPDATE_DESC, update);
+        else title = "Shader benchmark", a = "GPU time of the game's shaders; the log is sent by itself."; // debug builds
+        text(BOX_X + 16, y + 4, title, 2, tc);
+        text(BOX_X + 16, y + 39, a, 1, tc);
     }
     static const uint8_t on[4] = {120, 220, 130, 255};
     for (int i = 0; i < N_TOGGLES; i++) {
@@ -138,21 +113,21 @@ static void render(int sel, const int *modes, int n, const char *offline_version
         tog_rect(i, n, &x, &y);
         bool s = n + i == sel;
         fill(x, y, TOG_W, TOG_H, s ? hi : box);
-        text(x + 10, y + (TOG_H - 8) / 2, toggles[i].label, 1, s ? dark : fg);
-        const char *st = toggle_on(i) ? "ON" : "off";
-        text(x + TOG_W - 10 - 8 * (int)strlen(st), y + (TOG_H - 8) / 2, st, 1, s ? dark : toggle_on(i) ? on : dim);
+        text(x + 10, y + (TOG_H - 16) / 2, toggles[i].label ? toggles[i].label : tr(toggles[i].text), 1, s ? dark : fg);
+        const char *st = tr(toggle_on(i) ? T_START_ON : T_START_OFF);
+        text(x + TOG_W - 10 - ui_text_width(st, -1), y + (TOG_H - 16) / 2, st, 1, s ? dark : toggle_on(i) ? on : dim);
     }
     if (status[0]) text(BOX_X, H - 46, status, 1, hi);
-    else text(BOX_X, H - 46, "D-pad and X (or touch): play, or switch an option (saved).", 1, dim);
-    text(BOX_X, H - 26, host_version_string(), 1, dim);
+    else text(BOX_X, H - 46, tr(T_START_HELP), 1, dim);
+    overlay_blit_text(img, W, H, BOX_X, H - 20, host_version_string(), 1, dim);
 }
 
 // The mode box or toggle (n + its index) under a touch, or -1.
 static int hit(int n, float px, float py, int ox, int oy) {
     int x = (int)px - ox, y = (int)py - oy;
     for (int b = 0; b < n; b++) {
-        int by = box_y(b, n, N_TOGGLES);
-        if (x >= BOX_X && x < BOX_X + BOX_W && y >= by && y < by + box_h(n, N_TOGGLES)) return b;
+        int by = box_y(b);
+        if (x >= BOX_X && x < BOX_X + BOX_W && y >= by && y < by + BOX_H) return b;
     }
     for (int i = 0; i < N_TOGGLES; i++) {
         int tx, ty;
@@ -195,6 +170,7 @@ static int list_modes(int *modes, bool offline_ok, const char *update, bool benc
 // looked for in the background.
 int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, void (*poll)(bool *quit)) {
     if (offline_ok) offline_update_check_start();
+    if (!(img = malloc(W * H_MAX * 4))) return 0;
     const char *update = NULL;
     char path[600], saved[32] = "";
     choice_path(path, sizeof path);
@@ -214,7 +190,7 @@ int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, vo
     // read as released at once, and fingers resting on the rear touchpad's upper half (L2 / R2) kept
     // the screen from taking input for half a minute and more (log235: 47 s, log240: 27 s).
     bool seen_pad = false, first_input_logged = false;
-    char status[96] = "";
+    char status[256] = "";
     double shown = host_now_ms(), last = shown;
     while (!chosen && !quit) {
         double now = host_now_ms();
@@ -281,6 +257,7 @@ int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, vo
         nanosleep(&ts, NULL);
 #endif
     }
+    free(img), img = NULL;
     if (quit) return -1;
     int m = modes[sel];
     host_log("[start] chosen after %.1f s on the start screen%s%s%s", (host_now_ms() - shown) / 1000,

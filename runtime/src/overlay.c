@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Full-screen status messages ("Connecting...", "Loading game code...", boot errors) and the
-// optional debug line, drawn with an 8x8 bitmap font so they need no font files. Status messages
+// Full-screen status messages ("Connecting...", "Loading game code...", boot errors; lang.c's texts
+// and font) and the optional debug line (an 8x8 bitmap font, ASCII only). Status messages
 // are only used before the game takes over the screen: once Phaser creates its WebGL context, the
 // overlay switches itself off for good. The debug line is drawn over the game's frame.
 
@@ -88,22 +88,50 @@ void overlay_blit_text(uint8_t *px, int W, int H, int x0, int y0, const char *te
     }
 }
 
-static void build_texture(textbox *tb, const char *text, int scale, bool center, const uint8_t fg[4],
-                          const uint8_t bg[4], int pad) {
+static void fill_px(uint8_t *px, int w, int h, const uint8_t bg[4]) {
+    for (size_t i = 0; i < (size_t)w * h; i++) memcpy(px + i * 4, bg, 4);
+}
+
+// A line or block in the 8x8 font (the debug line, the version).
+static void build_texture(textbox *tb, const char *text, const uint8_t fg[4], const uint8_t bg[4], int pad) {
     char lines[30][MAX_COLS + 1];
-    int n = layout(text, lines, 30), cols = 1, cell = 8 * scale, line_h = cell + 2 * scale;
+    int n = layout(text, lines, 30), cols = 1;
     for (int i = 0; i < n; i++) {
         int l = (int)strlen(lines[i]);
         if (l > cols) cols = l;
     }
-    tb->w = cols * cell + 2 * pad;
-    tb->h = (n ? n : 1) * line_h - 2 * scale + 2 * pad;
+    tb->w = cols * 8 + 2 * pad;
+    tb->h = (n ? n : 1) * 10 - 2 + 2 * pad;
     uint8_t *px = malloc((size_t)tb->w * tb->h * 4);
-    for (size_t i = 0; i < (size_t)tb->w * tb->h; i++) memcpy(px + i * 4, bg, 4);
-    for (int li = 0; li < n; li++) {
-        int x0 = pad + (center ? (cols - (int)strlen(lines[li])) * cell / 2 : 0);
-        overlay_blit_text(px, tb->w, tb->h, x0, pad + li * line_h, lines[li], scale, fg);
+    fill_px(px, tb->w, tb->h, bg);
+    for (int li = 0; li < n; li++) overlay_blit_text(px, tb->w, tb->h, pad, pad + li * 10, lines[li], 1, fg);
+    upload(&tb->tex, px, tb->w, tb->h);
+    free(px);
+    tb->dirty = false;
+}
+
+// A message in the player's language: wrapped to the screen, centred, doubled in size (`scale` 2)
+// unless that many lines don't fit.
+static void build_message(textbox *tb, const char *text, int scale, const uint8_t fg[4], const uint8_t bg[4], int pad) {
+    ui_line lines[34];
+    int sw, sh, n;
+    plat_drawable_size(&sw, &sh);
+    for (;; scale--) {
+        n = ui_wrap(text, (sw - 64) / scale, lines, 34);
+        if (scale == 1 || n * UI_LINE * scale <= sh - 32) break;
     }
+    int w = 8;
+    for (int i = 0; i < n; i++) {
+        int l = ui_text_width(lines[i].s, lines[i].len);
+        if (l > w) w = l;
+    }
+    tb->w = w * scale + 2 * pad;
+    tb->h = (n ? n : 1) * UI_LINE * scale - 2 * scale + 2 * pad;
+    uint8_t *px = malloc((size_t)tb->w * tb->h * 4);
+    fill_px(px, tb->w, tb->h, bg);
+    for (int i = 0; i < n; i++)
+        ui_text(px, tb->w, tb->h, pad + (w - ui_text_width(lines[i].s, lines[i].len)) * scale / 2, pad + i * UI_LINE * scale, lines[i].s,
+                lines[i].len, scale, fg);
     upload(&tb->tex, px, tb->w, tb->h);
     free(px);
     tb->dirty = false;
@@ -198,10 +226,10 @@ bool overlay_draw(void) {
     if (!overlay_active()) return false;
     int w, h;
     begin_draw(&w, &h);
-    if (msg_box.dirty || !msg_box.tex) build_texture(&msg_box, message, 2, true, TEXT_FG, CLEAR, 0);
+    if (msg_box.dirty || !msg_box.tex) build_message(&msg_box, message, 2, TEXT_FG, CLEAR, 0);
     if (!footer_box.tex) {
         snprintf(footer_box.text, sizeof footer_box.text, "%s", host_version_string());
-        build_texture(&footer_box, footer_box.text, 1, false, SMALL_FG, SMALL_BG, 3);
+        build_texture(&footer_box, footer_box.text, SMALL_FG, SMALL_BG, 3);
     }
     glClearColor(0.20f, 0.13f, 0.24f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -224,11 +252,11 @@ void overlay_busy_draw(const char *text) {
     glBlendEquation(GL_FUNC_ADD);
     if (!busy_box.tex || strcmp(busy_box.text, text)) {
         snprintf(busy_box.text, sizeof busy_box.text, "%s", text);
-        build_texture(&busy_box, busy_box.text, 2, true, TEXT_FG, CLEAR, 0);
+        build_message(&busy_box, busy_box.text, 2, TEXT_FG, CLEAR, 0);
     }
     if (!footer_box.tex) {
         snprintf(footer_box.text, sizeof footer_box.text, "%s", host_version_string());
-        build_texture(&footer_box, footer_box.text, 1, false, SMALL_FG, SMALL_BG, 3);
+        build_texture(&footer_box, footer_box.text, SMALL_FG, SMALL_BG, 3);
     }
     glClearColor(0.20f, 0.13f, 0.24f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -244,7 +272,7 @@ void overlay_hud_draw(const char *text) {
     begin_draw(&w, &h);
     if (!hud_box.tex || strcmp(hud_box.text, text)) {
         snprintf(hud_box.text, sizeof hud_box.text, "%s", text);
-        build_texture(&hud_box, hud_box.text, 1, false, SMALL_FG, SMALL_BG, 3);
+        build_texture(&hud_box, hud_box.text, SMALL_FG, SMALL_BG, 3);
     }
     draw_box(&hud_box, w - hud_box.w - 4, 4, w, h);
     end_draw();
@@ -257,7 +285,7 @@ void overlay_notice_draw(const char *text) {
     begin_draw(&w, &h);
     if (!notice_box.tex || strcmp(notice_box.text, text)) {
         snprintf(notice_box.text, sizeof notice_box.text, "%s", text);
-        build_texture(&notice_box, notice_box.text, 1, false, SMALL_FG, SMALL_BG, 3);
+        build_message(&notice_box, notice_box.text, 1, SMALL_FG, SMALL_BG, 4);
     }
     draw_box(&notice_box, 4, h - notice_box.h - 4, w, h);
     end_draw();

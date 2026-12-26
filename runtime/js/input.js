@@ -52,8 +52,8 @@
     appName: "Netscape", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107",
     vendor: "Google Inc.", vendorSub: "",
     platform: "Linux x86_64",
-    language: "en-US",
-    languages: ["en-US", "en"],
+    language: rt.locale, // js/lang.js
+    languages: [...new Set([rt.locale, rt.lang, "en-US", "en"])],
     hardwareConcurrency: 1,
     deviceMemory: 0.5,
     maxTouchPoints: 0,
@@ -104,7 +104,7 @@
     const password = el.type === "password";
     // The game's fields have no labels: name them from the form's layout.
     const all = g.document.querySelectorAll("input"), next = all[all.indexOf(el) + 1];
-    const title = el.placeholder || (password ? "Password" : next && next.type === "password" ? "Username" : "Text");
+    const title = el.placeholder || N.tr(password ? "key.password" : next && next.type === "password" ? "key.username" : "key.text");
     if (N.imeOpen(title, el.value || "", el.maxLength > 0 ? el.maxLength : 64, password)) imeTarget = el;
   });
 

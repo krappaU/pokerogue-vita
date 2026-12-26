@@ -7,7 +7,7 @@
 (function (g) {
   "use strict";
   const N = g.__native;
-  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "compat.js", "input.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
+  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "lang.js", "compat.js", "input.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
     N.loadScript(f);
   }
   const rt = g.__rt, doc = g.document;
@@ -453,8 +453,7 @@
   boot().catch((e) => {
     N.log("[boot] failed: " + e + "\n" + (e && e.stack || ""));
     const net = /fetch|resolve|connect|SSL|timed? ?out/i.test(String(e));
-    N.showMessage("PokeRogue could not start\n\n" + String(e).replace(/^TypeError: /, "") + "\n\n" +
-      (net ? "Check that Wi-Fi is connected, then restart the app.\n\n" : "") +
-      "Log: ux0:data/pokerogue/log.txt\nPress START + SELECT to quit.");
+    N.showMessage(N.tr("load.failed") + "\n\n" + String(e).replace(/^TypeError: /, "") + "\n\n" +
+      (net ? N.tr("load.failed_wifi") + "\n\n" : "") + "ux0:data/pokerogue/log.txt\n" + N.tr("load.failed_quit"));
   });
 })(globalThis);

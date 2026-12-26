@@ -295,8 +295,7 @@
     click() {
       super.click();
       if (this.type !== "file" || this.disabled || !N.pickFile) return;
-      N.pickFile("Import: choose a file from " + N.dataDir + "/" + EXPORT_DIR + "/ (exports from this app go there; " +
-        "files can also be copied there with VitaShell)", EXPORT_DIR, this.accept);
+      N.pickFile(N.tr("file.import", N.dataDir + "/" + EXPORT_DIR + "/"), EXPORT_DIR, this.accept);
       const input = this;
       const hook = () => {
         const r = N.pickPoll();
@@ -341,8 +340,7 @@
       const name = (this.download || "download").replace(/[\\/:*?"<>|]/g, "_");
       const ok = N.writeFile(EXPORT_DIR + "/" + name, bytes);
       N.log("[download] " + name + " (" + bytes.length + " bytes) " + (ok ? "saved" : "could not be saved"));
-      N.notice(ok ? "Saved " + name + "\nto " + N.dataDir + "/" + EXPORT_DIR + "/\n\nImport it from the game's Manage Data menu " +
-        "(also in the other game mode: online / offline), or copy it to a PC with VitaShell." : "Could not save " + name + " to the memory card.");
+      N.notice(ok ? N.tr("file.saved", name, N.dataDir + "/" + EXPORT_DIR + "/") : N.tr("file.not_saved", name));
     }
   }
   class HTMLIFrameElement extends HTMLElement { get contentWindow() { return null; } }
@@ -713,6 +711,7 @@
       this.weight = String(desc.weight || "normal");
       this.display = desc.display || "auto";
       this.unicodeRange = desc.unicodeRange || "U+0-10FFFF";
+      this.sizeAdjust = desc.sizeAdjust || "100%";
       this.status = "unloaded";
       this._source = source;
       this._promise = null;
@@ -728,7 +727,7 @@
         : Promise.resolve(src instanceof ArrayBuffer ? src : src.buffer.slice(src.byteOffset, src.byteOffset + src.byteLength));
       this._promise = bytes.then((ab) => {
         const bold = /bold|[6-9]00/.test(this.weight), italic = this.style === "italic";
-        if (!N.registerFont(this.family, ab, bold, italic, coversLatin(this.unicodeRange), String(this.unicodeRange))) throw new Error("bad font data");
+        if (!N.registerFont(this.family, ab, bold, italic, coversLatin(this.unicodeRange), String(this.unicodeRange), parseFloat(this.sizeAdjust) / 100)) throw new Error("bad font data");
         this.status = "loaded";
         rt.fontGeneration = (rt.fontGeneration | 0) + 1; // invalidates cached text metrics (fastpath.js)
         N.log("[font] loaded " + this.family + (typeof src === "string" ? " from " + String(src).slice(0, 120) : "") +
@@ -873,8 +872,7 @@
       const abs = url && N.resolveURL ? N.resolveURL(g.location.href, url) : url;
       if (!/^https?:/i.test(abs) || !N.showLink) { N.log("[window] open ignored: " + url); return null; }
       const signIn = /discord\.com\/(api\/)?oauth2|accounts\.google\.com/i.test(abs);
-      N.showLink(abs, signIn ? "Signing in with Discord or Google can't be done on the Vita: please log in with your PokeRogue username and password. (This link only signs in the device that opens it.)"
-        : "This link opens in a web browser. Scan the code with your phone to open it there:");
+      N.showLink(abs, N.tr(signIn ? "link.signin" : "link.open"));
       return null;
     },
     close() {},

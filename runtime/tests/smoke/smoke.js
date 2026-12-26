@@ -947,6 +947,44 @@ async function run() {
     eq(saved["smoke-saved"], "on the card", file);
     localStorage.removeItem("smoke-saved");
   });
+  // js/lang.js: the game's language follows the console's unless one was picked in its settings.
+  await check("lang: follows the console, keeps a pick, tells the game's own write from one", () => {
+    const rt = globalThis.__rt, file = () => N.readFile("language.txt"), was = rt.renderer;
+    eq([N.consoleLang, rt.lang, navigator.language, localStorage.getItem("prLang")], ["en", "en", "en-US", "en"]);
+    if (!/^chosen=\nseen=offline\n$/.test(file())) return "language.txt: " + JSON.stringify(file());
+    try {
+      rt.renderer = undefined;
+      localStorage.setItem("prLang", "de"); // the game's start, before its renderer
+      if (!file().startsWith("chosen=\n")) return "detected, taken as picked: " + file();
+      rt.renderer = {};
+      localStorage.setItem("prLang", "de");
+      if (!file().startsWith("chosen=de\n")) return "picked: " + file();
+      localStorage.prLang = "en"; // the console's own: follows it again
+      if (!file().startsWith("chosen=\n")) return "picked the console's: " + file();
+    } finally { rt.renderer = was; localStorage.setItem("prLang", "en"); }
+  });
+  await check("lang: the app's texts in another language, unknown ones in English", () => {
+    try {
+      eq(N.tr("get.space", 5, "7"), "Not enough space on the memory card:\n5 MB needed, 7 MB free.");
+      N.setLang("ru"); eq(N.tr("net.retry"), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c");
+      N.setLang("ko"); eq(N.tr("load.modules", 3, 9).replace(/[^0-9]/g, ""), "93", "order of the parts");
+      N.setLang("xx"); eq(N.tr("net.retry"), "Retry");
+      eq(N.tr("no.such"), "no.such");
+    } finally { N.setLang("en"); }
+  });
+  await check("lang: plural forms, numbers and dates of the game's languages", () => {
+    const forms = (l, ...n) => n.map((x) => new Intl.PluralRules(l).select(x)).join();
+    eq(forms("ru", 1, 2, 5, 11, 21, 22, 0), "one,few,many,many,one,few,many");
+    eq(forms("pl", 1, 2, 5, 12, 21, 22), "one,few,many,many,many,few");
+    eq(forms("fr", 0, 1, 2, 1000000), "one,one,other,many");
+    eq(forms("ja", 1, 2), "other,other");
+    eq(forms("en", 1, 2), "one,other");
+    eq(new Intl.PluralRules("uk").resolvedOptions().pluralCategories, ["one", "few", "many", "other"]);
+    eq([(1234567).toLocaleString(), (1234567).toLocaleString("de-DE"), (1234).toLocaleString("es-ES"), (12345).toLocaleString("en-US")],
+      ["1,234,567", "1.234.567", "1234", "12,345"]);
+    const d = new Date(2026, 2, 5, 16, 7, 9);
+    eq([d.toLocaleDateString("de-DE"), d.toLocaleString("ja-JP"), d.toLocaleDateString("pt-BR")], ["5.3.2026", "2026/3/5 16:07:09", "05/03/2026"]);
+  });
   // The page runs twice on the same data folder (tests/run_page.sh): the first run leaves a damaged
   // file and its backup, the second must have started from the backup.
   let damage = null;
@@ -1080,6 +1118,33 @@ async function run() {
     if (worst > 2 || off > ink / 200) return off + " of " + ink + " pixels differ, up to " + worst + " (pixel " + at + ")";
     console.log("[test] note: glyph cache drew " + used + " of 10 lines; " + off + " of " + ink + " pixels differ by up to " + worst + "; " +
       N.canvasStats().replace(/.*\| /, ""));
+  });
+
+  // The game's Thai, Chinese and Devanagari faces: one declared for a range comes before the
+  // family's own, in its own size.
+  await check("canvas2d: a face for a unicode-range is used there, with its size-adjust", async () => {
+    let bytes;
+    try { const r = await fetch("./test-font.ttf"); if (r.ok) bytes = await r.arrayBuffer(); } catch (e) { /* none */ }
+    if (!bytes || !bytes.byteLength) { console.log("[test] note: no test font here: size-adjust not checked"); return; }
+    await new FontFace("pkrrange", bytes).load();
+    const c = document.createElement("canvas"), ctx = c.getContext("2d"), w = (t) => ctx.measureText(t).width;
+    c.width = 200; c.height = 60; ctx.font = "20px pkrrange";
+    const plain = w("\u0416"), latin = w("A");
+    const face = new FontFace("pkrrange", bytes, { unicodeRange: "U+0400-040F,U+0410-044F" });
+    face.sizeAdjust = "200%";
+    await face.load();
+    ctx.font = "20px pkrrange";
+    if (Math.abs(w("\u0416") - 2 * plain) > 0.01 || Math.abs(w("A\u0416A") - 2 * latin - 2 * plain) > 0.01) return "widths: " + [plain, w("\u0416"), w("A\u0416A")];
+    eq(w("A\u0451"), latin + w("\u0451"), "outside the range");
+    const ink = (cache) => {
+      N.setGlyphCache(cache);
+      ctx.clearRect(0, 0, 200, 60); ctx.fillText("A\u0416A", 5, 50);
+      return Array.from(ctx.getImageData(0, 0, 200, 60).data);
+    };
+    let a, b;
+    try { a = ink(true); b = ink(false); } finally { N.setGlyphCache(true); }
+    if (!a.some((v) => v)) return "nothing drawn";
+    if (a.some((v, i) => Math.abs(v - b[i]) > 2)) return "the glyph cache draws other pixels than plutovg";
   });
 
   // ------------------------------------------------------------ WebGL
@@ -1454,7 +1519,7 @@ async function run() {
     const RULE = "hatched Pokemon build their battle info on use (hatch)", rt = globalThis.__rt, notices = rt.storageNotices || (rt.storageNotices = []);
     const before = JSON.parse(__native.readFile("compat.json") || "null"), at = notices.length;
     rt.compat.add("a sixth", "test"); // (the message names five)
-    const all = rt.compat.check(true), said = notices.splice(at).join("");
+    const all = rt.compat.check(true), said = notices.splice(at).map((f) => f()).join("");
     const rule = all.find((i) => i.what === RULE), file = all.find((i) => i.what === "changes to battle-scene");
     if (!rule || !/^egg-Pk7rTstE\.js, not applied/.test(rule.why)) return "the rule: " + JSON.stringify(all);
     if (!file || !all.some((i) => i.what === "all drawing speed-ups")) return "a missing file, no Phaser: " + JSON.stringify(all);

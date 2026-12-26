@@ -194,6 +194,18 @@ L and R are held, □ and SELECT don't reach the game.
 The game's text fields are HTML `<input>` elements over the canvas; `js/input.js` draws their text
 (the field's font and colour, passwords as asterisks) and the native layer puts it over the game.
 
+## Languages
+The app's own texts are in `runtime/lang/<code>.txt`, one file for each language of the game (`key = text`;
+`\n` a new line, `{0}` a value, `|` a place where a Thai line may break). `en.txt` is the reference: a text
+missing elsewhere shows in English. `scripts/make_lang.py` runs in the build: it makes the C tables and a
+subset of GNU Unifont with the characters used, and stops at an unknown key, a missing placeholder or a text
+too wide for its place. Texts only testers see (debug options, benchmark, updater) stay in English.
+
+The game and the app follow the console's language; one the game doesn't have gives English. A language picked
+in the game's settings is kept in `<data>/language.txt`, for the online and the offline game, until the console's
+own is picked there. `lang=<code>` in config.txt stands in for the console's setting (e.g. `lang=th`: the Vita
+has no Thai). `js/lang.js` does this, and has the languages' plural forms, number and date notation.
+
 ## Profiling
 - The built-in profiler (`runtime/src/profiler.c`) samples the JS call stack while the debug line
   is on (SELECT while holding L+R, or `hud=1` in `<data>/config.txt`). Every 30 s the log gets the

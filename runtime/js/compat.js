@@ -43,10 +43,9 @@
     const names = [...new Set(all.map((i) => i.what))], fresh = names.filter((n) => !s.told.includes(n));
     if (fresh.length) {
       const SHOWN = 5;
-      (rt.storageNotices || (rt.storageNotices = [])).push("The game was updated, and " + fresh.length + " of this app's speed-ups " + (fresh.length > 1 ? "don't" : "doesn't") +
-        " fit the new version yet. You can play on, but it may be slower.\n\n" + fresh.slice(0, SHOWN).map((n) => "- " + n).join("\n") +
-        (fresh.length > SHOWN ? "\n- and " + (fresh.length - SHOWN) + " more" : "") +
-        (N.logging ? "\n\nThe log has the details." : "\n\nFor details, turn on \"Write a log\" at the start screen."));
+      (rt.storageNotices || (rt.storageNotices = [])).push(() => N.tr("update.misfit", fresh.length) + "\n\n" +
+        fresh.slice(0, SHOWN).map((n) => "- " + n).join("\n") +
+        (fresh.length > SHOWN ? "\n- " + N.tr("update.more", fresh.length - SHOWN) : "") + "\n\n" + N.tr(N.logging ? "update.log" : "update.no_log"));
       s.told.push(...fresh);
       s.late = [];
       save();

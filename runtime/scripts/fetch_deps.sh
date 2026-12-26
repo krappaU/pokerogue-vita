@@ -26,6 +26,20 @@ ls third_party
 # 8x8 bitmap font for on-screen status messages (public domain, Daniel Hepper)
 [ -f third_party/font8x8_basic.h ] || curl -sfL https://raw.githubusercontent.com/dhepper/font8x8/8e279d2d864e79128e96188a6b9526cfa3fbfef9/font8x8_basic.h -o third_party/font8x8_basic.h
 
+# GNU Unifont (SIL OFL 1.1 / GPLv2+ with the font embedding exception): the characters the app's own
+# texts use are built in (scripts/make_lang.py).
+mkdir -p third_party/unifont
+unifont() { # <file> <name at ftp.gnu.org> <sha256>
+  [ -f "third_party/unifont/$1" ] && return
+  curl -sfL "https://ftp.gnu.org/gnu/unifont/unifont-16.0.04/$2" -o third_party/unifont/tmp \
+    || curl -sfL "https://mirrors.kernel.org/gnu/unifont/unifont-16.0.04/$2" -o third_party/unifont/tmp
+  echo "$3  third_party/unifont/tmp" | sha256sum -c - >/dev/null
+  mv third_party/unifont/tmp "third_party/unifont/$1"
+}
+unifont unifont.hex.gz unifont_all-16.0.04.hex.gz 20e8b505f602488697979eefc69857f7f6106bceab702f5ac559f4f84e0e7494
+unifont unifont_jp.bdf.gz unifont_jp-16.0.04.bdf.gz bc781faf25c8902e3fce569acf1de9cb5c451783d0822512211ee04dd0e16884
+unifont combining.txt unifont-combining-16.0.04.txt 0fe9955bc0ffb51c6854a50584240f79a44d250644f2abcb9a4730c04d122c6e
+
 # miniz (MIT): unpacks the offline game's zip on the console.
 if [ ! -f third_party/miniz/miniz.c ]; then
   mkdir -p third_party/miniz

@@ -22,22 +22,23 @@
 #define KEY_H 36
 #define MARGIN 12
 #define IMG_W (COLS * KEY_W + 2 * MARGIN)
+#define HELP_W 440 // = IMG_W - 2 * MARGIN
 #define TOP (MARGIN + 18 + 8 + 30 + 10) // title, gap, text field, gap
-#define IMG_H (TOP + ROWS * KEY_H + 8 + 16 + MARGIN)
+#define IMG_H (TOP + ROWS * KEY_H + 8 + 2 * UI_LINE + MARGIN) // two lines of help
 
 static const char *rows_lower[4] = {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.@"};
 static const char *rows_upper[4] = {"!?#$%&*()=", "QWERTYUIOP", "ASDFGHJKL+", "ZXCVBNM/,:"};
 // Special keys in the last row: label, first column, width in columns.
 enum { SK_SHIFT, SK_SPACE, SK_DEL, SK_OK, SK_COUNT };
-static const struct { const char *label; int col, span; } special[SK_COUNT] = {
-    {"Shift", 0, 2}, {"Space", 2, 4}, {"Del", 6, 2}, {"OK", 8, 2}};
+static const struct { int label, col, span; } special[SK_COUNT] = {
+    {T_KEY_SHIFT, 0, 2}, {T_KEY_SPACE, 2, 4}, {T_KEY_DELETE, 6, 2}, {T_KEY_OK, 8, 2}};
 
 static enum { TI_NONE, TI_SYSTEM, TI_OSK } mode;
 static bool open_, shift, dirty, mute_until_release;
 static int result; // 0 open, 1 done, -1 cancelled
 static int sel_row, sel_col, max_len;
 static bool password;
-static char title[64], text[256];
+static char title[160], text[256];
 static uint8_t img[IMG_W * IMG_H * 4];
 static int img_x, img_y; // where the image was drawn (for touch)
 
@@ -226,7 +227,7 @@ static void render(void) {
                          dim_fg[4] = {170, 160, 180, 255}, field[4] = {24, 18, 30, 255};
     fill(0, 0, IMG_W, IMG_H, bg);
     frame_rect(0, 0, IMG_W, IMG_H, border);
-    overlay_blit_text(img, IMG_W, IMG_H, MARGIN, MARGIN, title, 2, fg);
+    ui_text(img, IMG_W, IMG_H, MARGIN, MARGIN + 2, title, -1, 1, fg);
     // Text field: the end of the text if it's long; passwords as asterisks.
     int fy = MARGIN + 18 + 8;
     fill(MARGIN, fy, IMG_W - 2 * MARGIN, 30, field);
@@ -253,11 +254,12 @@ static void render(void) {
         bool s = sel_row == 4 && special_at(sel_col) == k;
         bool on = k == SK_SHIFT && shift;
         fill(x + 2, y + 2, w - 4, KEY_H - 4, s ? sel : on ? border : key);
-        int tw = (int)strlen(special[k].label) * 16;
-        overlay_blit_text(img, IMG_W, IMG_H, x + (w - tw) / 2, y + (KEY_H - 16) / 2, special[k].label, 2, s ? dark : fg);
+        const char *label = tr(special[k].label);
+        ui_text(img, IMG_W, IMG_H, x + (w - ui_text_width(label, -1)) / 2, y + (KEY_H - 16) / 2, label, -1, 1, s ? dark : fg);
     }
-    overlay_blit_text(img, IMG_W, IMG_H, MARGIN, TOP + ROWS * KEY_H + 8,
-                      "X type  O del  /\\ space  [] caps  START ok  SELECT back", 1, dim_fg);
+    ui_line lines[2];
+    int n = ui_wrap(tr(T_KEY_HELP), HELP_W, lines, 2);
+    for (int i = 0; i < n; i++) ui_text(img, IMG_W, IMG_H, MARGIN, TOP + ROWS * KEY_H + 8 + i * UI_LINE, lines[i].s, lines[i].len, 1, dim_fg);
 }
 
 bool osk_draw(void) {

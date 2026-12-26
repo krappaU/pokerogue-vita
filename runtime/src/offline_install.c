@@ -57,24 +57,25 @@ static bool show_progress(long long done, long long total, void *ud) {
     }
     p->last_draw = now, p->last_bytes = done;
     plat_keep_awake();
-    char msg[600], eta[64] = "";
+    char msg[1000], at[200], left[120] = "", a[32], b[32], c[32];
+    snprintf(a, sizeof a, "%.0f", done / 1048576.0);
     if (total > 0 && p->speed > 1000) {
         int secs = (int)((total - done) / p->speed);
-        snprintf(eta, sizeof eta, ", about %d:%02d left", secs / 60, secs % 60);
+        snprintf(b, sizeof b, "%d:%02d", secs / 60, secs % 60);
+        tr_fmt(left, sizeof left, T_GET_LEFT, b);
     }
-    if (total > 0)
-        snprintf(msg, sizeof msg, "%s\n\n%.0f of %.0f MB (%.1f MB/s%s)\n\nPress O to cancel. A cancelled download\ncontinues where it stopped next time.",
-                 p->what, done / 1048576.0, total / 1048576.0, p->speed / 1048576.0, eta);
-    else
-        snprintf(msg, sizeof msg, "%s\n\n%.0f MB\n\nPress O to cancel.", p->what, done / 1048576.0);
+    snprintf(b, sizeof b, "%.0f", total / 1048576.0), snprintf(c, sizeof c, "%.1f", p->speed / 1048576.0);
+    if (total > 0) tr_fmt(at, sizeof at, T_GET_PROGRESS, a, b, c);
+    else snprintf(at, sizeof at, "%s MB", a);
+    snprintf(msg, sizeof msg, "%s\n\n%s\n%s\n\n%s", p->what, at, left, total > 0 ? tr(T_GET_CANCEL) : tr(T_DIALOG_CANCEL));
     overlay_present(msg);
     return !cancel_pressed();
 }
 
 // Shows a message until a button is pressed (so errors can be read).
 void ui_message_wait(const char *msg) {
-    char full[800];
-    snprintf(full, sizeof full, "%s\n\nPress X to go back.", msg);
+    char full[2000];
+    snprintf(full, sizeof full, "%s\n\n%s", msg, tr(T_DIALOG_BACK));
     double t0 = host_now_ms();
     for (;;) {
         overlay_present(full);
@@ -207,8 +208,8 @@ const char *offline_update_available(const char *installed) {
 
 // Asks a yes/no question: X yes, O no.
 bool ui_confirm(const char *msg) {
-    char full[900];
-    snprintf(full, sizeof full, "%s\n\nX: yes      O: no", msg);
+    char full[2000];
+    snprintf(full, sizeof full, "%s\n\n%s", msg, tr(T_DIALOG_YES_NO));
     double t0 = host_now_ms();
     for (;;) {
         overlay_present(full);
@@ -255,7 +256,7 @@ static bool hash_part(hashed_download *h, const char *path, long long size) {
     if (!f) return size == 0;
     enum { CHUNK = 256 * 1024 };
     char *buf = malloc(CHUNK);
-    progress_ui ui = {.t0 = host_now_ms(), .what = "Checking the part downloaded before"};
+    progress_ui ui = {.t0 = host_now_ms(), .what = tr(T_GET_CHECKING)};
     long long done = 0;
     size_t n;
     bool ok = buf != NULL;
@@ -273,15 +274,16 @@ static bool hash_part(hashed_download *h, const char *path, long long size) {
 // Downloads the latest release to <data>/game.zip (replacing an installed one only once the
 // download is complete). Returns true when <data>/game.zip is ready.
 bool offline_install(void) {
-    char err[600] = "";
-    overlay_present("PokeRogue\n\nLooking for the offline game on GitHub...");
+    char err[1500] = "", need_s[32], free_s[32];
+    snprintf(err, sizeof err, "PokeRogue\n\n%s", tr(T_GET_LOOKING));
+    overlay_present(err);
     size_t len = 0;
     long status = 0;
     char *json = net_get_sync(RELEASE_API, &len, &status);
     if (!json || status != 200) {
         free(json);
-        snprintf(err, sizeof err, "Couldn't reach GitHub (%s).\nCheck that Wi-Fi is connected.", status ? "HTTP error" : "no connection");
-        ui_message_wait(err);
+        host_log("[offline] couldn't reach GitHub (HTTP %ld)", status);
+        ui_message_wait(tr(T_GET_NO_GITHUB));
         return false;
     }
     char tag[64] = "?", url[1024] = "";
@@ -291,7 +293,7 @@ bool offline_install(void) {
     long long size = asset ? json_num(asset, "size") : -1;
     if (!asset || !json_str(asset, "browser_download_url", url, sizeof url)) {
         free(json);
-        ui_message_wait("The latest release has no game.zip.\nTry again later.");
+        ui_message_wait(tr(T_GET_NO_FILE));
         return false;
     }
     // "digest":"sha256:<64 hex>", GitHub's checksum of the file (this asset's: it comes before its
@@ -329,24 +331,20 @@ bool offline_install(void) {
     // An update needs room for both versions until it's done; if there isn't, the old one can go first.
     if (free_b >= 0 && need > 0 && free_b + have_part < need && stat(game_zip, &st) == 0 &&
         free_b + have_part + st.st_size >= need) {
-        snprintf(err, sizeof err, "Not enough space to keep the installed version while the update\n"
-                                  "downloads (%.0f MB needed, %.0f MB free).\n\nDelete the installed version first?\n"
-                                  "Your saves are kept. Until the download finishes,\nonly online play is available.",
-                 (need - have_part) / 1048576.0, free_b / 1048576.0);
-        if (!ui_confirm(err)) return false;
+        snprintf(need_s, sizeof need_s, "%.0f", (need - have_part) / 1048576.0), snprintf(free_s, sizeof free_s, "%.0f", free_b / 1048576.0);
+        if (!ui_confirm(tr_fmt(err, sizeof err, T_GET_SPACE_ASK, need_s, free_s))) return false;
         remove(game_zip);
         remove(version_path);
         free_b = plat_free_space(g_cfg.data_dir);
     }
     if (free_b >= 0 && need > 0 && free_b + have_part < need) {
-        snprintf(err, sizeof err, "Not enough space on the memory card:\n%.0f MB needed, %.0f MB free.",
-                 (need - have_part) / 1048576.0, free_b / 1048576.0);
-        ui_message_wait(err);
+        snprintf(need_s, sizeof need_s, "%.0f", (need - have_part) / 1048576.0), snprintf(free_s, sizeof free_s, "%.0f", free_b / 1048576.0);
+        ui_message_wait(tr_fmt(err, sizeof err, T_GET_SPACE, need_s, free_s));
         return false;
     }
     host_log("[offline] downloading %s (release %s, %.0f MB)", url, tag, size / 1048576.0);
-    char what[160];
-    snprintf(what, sizeof what, "Downloading the offline game (%s)", tag);
+    char what[256];
+    tr_fmt(what, sizeof what, T_GET_DOWNLOADING, tag);
     hashed_download dl_h = {.ui = {.t0 = host_now_ms(), .what = what}};
     if (digest[0] && (dl_h.md = EVP_MD_CTX_new()) && !EVP_DigestInit_ex(dl_h.md, EVP_sha256(), NULL)) {
         EVP_MD_CTX_free(dl_h.md);
@@ -362,9 +360,8 @@ bool offline_install(void) {
         if (dl_h.md) EVP_MD_CTX_free(dl_h.md);
         host_log("[offline] download stopped: %s", err);
         if (strcmp(err, "cancelled")) {
-            char m[700];
-            snprintf(m, sizeof m, "The download stopped:\n%s\n\nIt continues where it stopped next time.", err);
-            ui_message_wait(m);
+            char m[1900];
+            ui_message_wait(tr_fmt(m, sizeof m, T_GET_STOPPED, err));
         }
         return false;
     }
@@ -396,8 +393,7 @@ bool offline_install(void) {
                  size, !size_ok ? "wrong size" : !sum_ok ? "wrong SHA-256" : !zip_ok ? "not a zip" : "empty zip");
         if (!sum_ok) host_log("[offline] SHA-256 %s, the release's %s", sum, digest + 7);
         remove(zip_path);
-        ui_message_wait("The downloaded file is damaged (wrong size or checksum,\n"
-                        "or not a zip) and was deleted. The installed game, if any,\nis kept.\n\nTry the download again.");
+        ui_message_wait(tr(T_GET_DAMAGED));
         return false;
     }
     host_log("[offline] download checked: %lld bytes, %u files, SHA-256 %s", (long long)dl.st_size, files,
@@ -405,7 +401,7 @@ bool offline_install(void) {
     // The game is played straight from the zip (no unpacking). An older version goes now.
     remove(game_zip);
     if (rename(zip_path, game_zip) != 0) {
-        ui_message_wait("Couldn't rename the downloaded file.");
+        ui_message_wait(tr(T_GET_RENAME));
         return false;
     }
     remove(part_tag_path);

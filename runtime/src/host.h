@@ -17,6 +17,7 @@ typedef struct {
     const char *control;     // optional FIFO path for test commands (see main.c)
     int win_w, win_h;        // window / screen size
     int exit_after_frames;   // 0 = run forever
+    const char *lang;        // config.txt lang=<code>: instead of the console's language (lang.c)
     const char *local_dir;   // config.txt local=<dir>: play an offline build from this folder
     bool force_online;       // config.txt online=1
     bool log;                // config.txt log=1: write log.txt in a player build (debug builds always do)
@@ -253,6 +254,24 @@ void overlay_image_draw(const uint8_t *rgba, int w, int h, bool changed, int *ox
 void overlay_rgba_at(int slot, const uint8_t *rgba, int w, int h, bool changed, float x, float y, float dw, float dh);
 void gl_game_to_screen(float gx, float gy, float *sx, float *sy, float *scale);
 void host_frame_drawn(void); // screenshots from screens outside the game loop
+
+// The app's own texts in the player's language, and their drawing (lang.c).
+#include "ui_lang.h" // T_*: the texts (scripts/make_lang.py)
+void lang_init(void);
+void lang_set(const char *code);       // a language of the game's; any other: English
+const char *lang_code(void);           // the language of the app's texts
+const char *lang_console(void);        // the console's, as one of the game's ("en" for any other)
+const char *tr(int id);
+const char *tr_fmt(char *out, size_t n, int id, ...); // {0}, {1}...: const char * each; returns out
+int tr_find(const char *name);         // "net.retry" -> its id, or -1
+void tr_fill(char *out, size_t n, int id, const char *const *args, int nargs);
+#define UI_LINE 18 // from one line of text to the next
+typedef struct { const char *s; int len; } ui_line;
+int ui_text_width(const char *s, int len); // at scale 1; len -1: the whole string
+int ui_text(uint8_t *px, int W, int H, int x, int y, const char *s, int len, int scale, const uint8_t rgba[4]); // 16 pixels high; returns the end's x
+int ui_wrap(const char *text, int width, ui_line *lines, int max_lines);
+const char *plat_language(void);       // the console's language as a game language code; "" if unknown
+
 int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, void (*poll)(bool *quit)); // 0 online, 1 offline, 4 benchmark, -1 quit
 void config_set(const char *key, const char *value); // key=value in config.txt (main.c)
 bool fields_draw(void); // the game's text input fields (js/input.js -> __native.setFieldOverlays)

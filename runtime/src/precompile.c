@@ -185,10 +185,10 @@ void precompile_graph(const char *entry_url) {
     pthread_mutex_lock(&P.lock);
     while (P.alive > 0 && (P.next < P.njobs || P.active > 0)) {
         if (host_now_ms() - shown > 250) {
-            char msg[300];
-            snprintf(msg, sizeof msg,
-                     "PokeRogue\n\nPreparing game code\n%d of %d modules ready\n\nThe first start after an update takes a while.",
-                     P.compiled, P.njobs);
+            char msg[600], line[160], a[16], b[16];
+            snprintf(a, sizeof a, "%d", P.compiled), snprintf(b, sizeof b, "%d", P.njobs);
+            snprintf(msg, sizeof msg, "PokeRogue\n\n%s\n%s\n\n%s", tr(T_LOAD_PREPARE), tr_fmt(line, sizeof line, T_LOAD_MODULES, a, b),
+                     tr(T_LOAD_FIRST));
             pthread_mutex_unlock(&P.lock);
             overlay_present(msg);
             pthread_mutex_lock(&P.lock);

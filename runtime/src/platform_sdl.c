@@ -241,6 +241,9 @@ void plat_drawable_size(int *w, int *h) { SDL_GL_GetDrawableSize(win, w, h); }
 static int ime_state;    // 0 none, 1 open, 2 answered, 3 cancelled
 static char ime_text[1024];
 
+// The desktop runtime (tests) is in English unless config.txt has lang=.
+const char *plat_language(void) { return "en"; }
+
 bool plat_ime_open(const char *title, const char *initial, int max_len, bool password) {
     host_log("[ime] open \"%s\" (max %d%s), initial \"%s\" - answer with: ime <text> / ime-cancel", title, max_len,
              password ? ", password" : "", initial);

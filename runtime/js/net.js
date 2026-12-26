@@ -142,9 +142,7 @@
     lostWaiting.push(resend);
     if (lostWaiting.length > 1) return; // the dialog is open already
     N.log("[net] connection lost: " + url + " (" + err + ")");
-    N.choose("No connection to the PokeRogue server (" + err + "). The game is waiting to save. " +
-      "Check Wi-Fi, then retry; or go back to the title screen (the run continues from its last save).",
-      "Retry\nBack to the title screen");
+    N.choose(N.tr("net.lost", err), N.tr("net.retry") + "\n" + N.tr("net.title"));
     const hook = () => {
       const r = N.choicePoll();
       if (r < 0) return;

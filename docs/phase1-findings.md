@@ -3010,3 +3010,23 @@ The other three fixes for log322's black first battle frame:
   vitaGL has the same fault); arrays of two, three and four floats were right.
 - **To check on the console:** shiny tiers 2 and 3 on the starter screen and in battle, a fused Pokémon, and the
   GPU's time with them on screen (the palette loops run again: ~11 ms per full screen of sprite before).
+
+### Languages (runtime 1.4.10, game 1.12.3.3, 2026-12-26)
+- The app's texts are translated into the game's 24 languages (73 texts, 1343 glyphs of GNU Unifont). The
+  translations are machine-made and not yet read by native speakers.
+- The game starts in the console's language (15 of the game's; European Portuguese gets the
+  Brazilian texts; Dutch, Finnish, Norwegian: English) unless another was picked in its settings. Players from
+  before: a stored language other than English counts as picked, English as not (it was what everybody got).
+- Found on the way, wrong until now:
+  - `Intl.PluralRules` was English: Russian, Ukrainian and Polish never got their "few" and "many" forms. Plurals,
+    numbers and dates now agree with ICU (570 comparisons, 15 differ: 0:05 / 00:05 in four languages, the
+    Taiwanese day halves, Basque brackets, a minus sign, Hindi's 12,34,567).
+  - The canvas ignored a font's `unicode-range` order and `size-adjust`: Thai came from the wrong font, Chinese
+    in `pkmnems` was a quarter too small.
+  - Thai vowel and tone marks stood beside their letters. The game's fonts have no layout tables; browsers then
+    draw marks back over the letter before, split AM in two, and put Devanagari I before its consonant. Now the same.
+  - Ten lines in both fonts against Chrome: Hindi the same pixels, Chinese/Japanese 0 and 4 pixels off, Thai the
+    same shapes with 3-11% of the pixels on edges different (size-adjust rounding).
+- Live game to the battle menu in de, ja, ru, th, hi, zh-Hans, ko, en; a pick (fr on a Russian "console") is kept
+  over the restart.
+- **To check on the console:** the language read from the system settings, and the texts on the start screen.

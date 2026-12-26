@@ -24,8 +24,9 @@
 #define IMG_W 560
 #define MARGIN 16
 #define QR_MAX 300 // largest QR code in pixels
-#define TEXT_COLS ((IMG_W - 2 * MARGIN) / 8)
+#define TEXT_W (IMG_W - 2 * MARGIN)
 #define PICK_ROWS 12 // file names shown at once
+#define ROW_H 20
 #define PICK_MAX 256
 
 enum { D_NONE, D_LINK, D_NOTICE, D_PICK };
@@ -35,7 +36,7 @@ static uint8_t *img;
 static int img_w, img_h, img_x, img_y;
 
 // picker
-static char pick_title[256], pick_dir[512];
+static char pick_title[1024], pick_dir[512];
 static char *pick_names[PICK_MAX];
 static int pick_n, pick_sel, pick_top, pick_result; // result: 0 open/none, 1 chosen, -1 cancelled
 static char pick_choice[512];
@@ -54,27 +55,8 @@ static void fill(int x, int y, int w, int h, const uint8_t c[4]) {
         for (int i = x; i < x + w && i < img_w; i++) memcpy(img + ((size_t)j * img_w + i) * 4, c, 4);
 }
 
-// Splits text into lines of at most TEXT_COLS characters (URLs have no spaces to break at).
-static int wrap(const char *text, char lines[][TEXT_COLS + 1], int max_lines) {
-    int n = 0;
-    size_t len = strlen(text);
-    for (size_t i = 0; i < len && n < max_lines; n++) {
-        size_t take = len - i;
-        const char *nl = memchr(text + i, '\n', take < TEXT_COLS ? take : TEXT_COLS);
-        if (nl) take = (size_t)(nl - (text + i));
-        else if (take > TEXT_COLS) {
-            take = TEXT_COLS;
-            for (size_t k = TEXT_COLS; k > TEXT_COLS / 2; k--) // prefer a break after a space
-                if (text[i + k - 1] == ' ') {
-                    take = k;
-                    break;
-                }
-        }
-        memcpy(lines[n], text + i, take);
-        lines[n][take] = 0;
-        i += take + (nl ? 1 : 0);
-    }
-    return n;
+static void put_lines(const ui_line *lines, int n, int y, const uint8_t c[4]) {
+    for (int i = 0; i < n; i++) ui_text(img, img_w, img_h, MARGIN, y + i * UI_LINE, lines[i].s, lines[i].len, 1, c);
 }
 
 static bool alloc_img(int h) {
@@ -87,7 +69,7 @@ static bool alloc_img(int h) {
 }
 
 static void hint(int y, const char *text) {
-    overlay_blit_text(img, img_w, img_h, img_w - MARGIN - (int)strlen(text) * 8, y, text, 1, c_grey);
+    ui_text(img, img_w, img_h, img_w - MARGIN - ui_text_width(text, -1), y, text, -1, 1, c_grey);
 }
 
 void link_show(const char *url, const char *caption) {
@@ -100,12 +82,14 @@ void link_show(const char *url, const char *caption) {
     if (size && scale < 2) scale = 2;
     int qr_px = size ? (size + 2 * quiet) * scale : 0;
 
-    char cap[4][TEXT_COLS + 1], addr[6][TEXT_COLS + 1];
-    int ncap = wrap(caption, cap, 4), naddr = wrap(url, addr, 6);
-    if (!alloc_img(MARGIN + ncap * 12 + 8 + qr_px + 10 + naddr * 11 + 10 + 10 + MARGIN)) return;
+    ui_line cap[6];
+    char addr[6][TEXT_W / 8 + 1]; // in the small font: sign-in links are long
+    int ncap = ui_wrap(caption, TEXT_W, cap, 6), naddr = 0;
+    for (const char *p = url; *p && naddr < 6; p += strlen(addr[naddr++])) snprintf(addr[naddr], sizeof addr[0], "%s", p);
+    if (!alloc_img(MARGIN + ncap * UI_LINE + 6 + qr_px + 8 + naddr * 11 + 6 + UI_LINE + MARGIN / 2)) return;
     int y = MARGIN;
-    for (int i = 0; i < ncap; i++, y += 12) overlay_blit_text(img, img_w, img_h, MARGIN, y, cap[i], 1, c_white);
-    y += 8;
+    put_lines(cap, ncap, y, c_white);
+    y += ncap * UI_LINE + 6;
     if (qr_px) {
         int x0 = (img_w - qr_px) / 2;
         fill(x0, y, qr_px, qr_px, c_white);
@@ -113,19 +97,19 @@ void link_show(const char *url, const char *caption) {
             for (int mx = 0; mx < size; mx++)
                 if (qrcodegen_getModule(qr, mx, my)) fill(x0 + (quiet + mx) * scale, y + (quiet + my) * scale, scale, scale, c_black);
     }
-    y += qr_px + 10;
+    y += qr_px + 8;
     for (int i = 0; i < naddr; i++, y += 11) overlay_blit_text(img, img_w, img_h, MARGIN, y, addr[i], 1, c_yellow);
-    hint(y + 10, "X / O / START: close");
+    hint(y + 6, tr(T_DIALOG_CLOSE));
     mode = D_LINK, dirty = true;
     host_log("[link] shown as a QR code: %s", url);
 }
 
 void dialog_notice(const char *text) {
-    char lines[16][TEXT_COLS + 1];
-    int n = wrap(text, lines, 16);
-    if (!alloc_img(MARGIN + n * 12 + 14 + 10 + MARGIN)) return;
-    for (int i = 0; i < n; i++) overlay_blit_text(img, img_w, img_h, MARGIN, MARGIN + i * 12, lines[i], 1, c_white);
-    hint(MARGIN + n * 12 + 14, "X / O / START: close");
+    ui_line lines[25];
+    int n = ui_wrap(text, TEXT_W, lines, 25);
+    if (!alloc_img(MARGIN + n * UI_LINE + 12 + UI_LINE + MARGIN)) return;
+    put_lines(lines, n, MARGIN, c_white);
+    hint(MARGIN + n * UI_LINE + 12, tr(T_DIALOG_CLOSE));
     mode = D_NOTICE, dirty = true;
     host_log("[dialog] %s", text);
 }
@@ -133,26 +117,26 @@ void dialog_notice(const char *text) {
 // ---------------------------------------------------------------- file picker
 
 static void pick_render(void) {
-    char lines[8][TEXT_COLS + 1];
-    int nt = wrap(pick_title, lines, choice ? 8 : 3);
-    int list_y = MARGIN + nt * 12 + 8, rows = choice ? pick_n : PICK_ROWS;
+    ui_line lines[10];
+    int nt = ui_wrap(pick_title, TEXT_W, lines, 10);
+    int list_y = MARGIN + nt * UI_LINE + 8, rows = choice ? pick_n : PICK_ROWS;
     list_top_y = list_y;
-    if (!alloc_img(list_y + (pick_n ? rows : 2) * 14 + 10 + 10 + MARGIN)) return;
-    for (int i = 0; i < nt; i++) overlay_blit_text(img, img_w, img_h, MARGIN, MARGIN + i * 12, lines[i], 1, c_white);
+    if (!alloc_img(list_y + (pick_n ? rows : 2) * ROW_H + 8 + UI_LINE + MARGIN)) return;
+    put_lines(lines, nt, MARGIN, c_white);
     if (!pick_n) {
-        overlay_blit_text(img, img_w, img_h, MARGIN, list_y, "(no files here yet)", 1, c_grey);
+        ui_text(img, img_w, img_h, MARGIN, list_y, tr(T_DIALOG_NO_FILES), -1, 1, c_grey);
     } else {
         if (pick_sel < pick_top) pick_top = pick_sel;
         if (pick_sel >= pick_top + PICK_ROWS) pick_top = pick_sel - PICK_ROWS + 1;
         for (int r = 0; r < PICK_ROWS && pick_top + r < pick_n; r++) {
-            int i = pick_top + r, y = list_y + r * 14;
-            if (i == pick_sel) fill(MARGIN - 4, y - 3, img_w - 2 * MARGIN + 8, 14, c_sel);
-            char name[TEXT_COLS + 1];
-            snprintf(name, sizeof name, "%s", pick_names[i]);
-            overlay_blit_text(img, img_w, img_h, MARGIN, y, name, 1, i == pick_sel ? c_yellow : c_white);
+            int i = pick_top + r, y = list_y + r * ROW_H;
+            if (i == pick_sel) fill(MARGIN - 4, y - 2, img_w - 2 * MARGIN + 8, ROW_H, c_sel);
+            ui_text(img, img_w, img_h, MARGIN, y, pick_names[i], -1, 1, i == pick_sel ? c_yellow : c_white);
         }
     }
-    hint(img_h - MARGIN - 10, choice ? "X: choose" : pick_n ? "X: choose   O: cancel" : "O: cancel");
+    char keys[160];
+    snprintf(keys, sizeof keys, "%s%s%s", choice || pick_n ? tr(T_DIALOG_CHOOSE) : "", !choice && pick_n ? "   " : "", choice ? "" : tr(T_DIALOG_CANCEL));
+    hint(img_h - MARGIN - UI_LINE, keys);
     dirty = true;
 }
 
@@ -270,7 +254,7 @@ bool link_event(const plat_event *ev) {
         else if (!strcmp(k, "Escape")) close_dialog(-1);
         else if (ev->type == PEV_POINTER_DOWN && choice) {
             // a touch on an option picks it
-            int dy = (int)ev->y - img_y - (list_top_y - 3), row = dy / 14;
+            int dy = (int)ev->y - img_y - (list_top_y - 2), row = dy / ROW_H;
             if (ev->x >= img_x && ev->x < img_x + img_w && dy >= 0 && row < pick_n) pick_sel = row, close_dialog(1);
         } else if (ev->type == PEV_POINTER_DOWN && pick_n) close_dialog(1); // a touch picks the highlighted entry
     } else if (ev->type == PEV_POINTER_DOWN || !strcmp(k, "Escape") || !strcmp(k, "Enter")) {

@@ -677,7 +677,7 @@ static void toggle_fps_lock(void) {
     apply_fps_lock();
     config_set("fps30", g_cfg.fps30 ? "1" : "0");
     host_log("[app] 30 fps lock %s", g_cfg.fps30 ? "on" : "off");
-    notice(g_cfg.fps30 ? "30 fps lock on" : "30 fps lock off");
+    notice(tr(g_cfg.fps30 ? T_FPS30_ON : T_FPS30_OFF));
 }
 
 static void draw_over_game(JSContext *ctx, double js_ms) {
@@ -690,8 +690,9 @@ static void draw_over_game(JSContext *ctx, double js_ms) {
     link_draw();
     if (g_cfg.hud) draw_hud(ctx, js_ms);
     if (pre_left) {
-        char text[80];
-        snprintf(text, sizeof text, "Preparing shaders %d/%d: the game may stutter", pre_total - pre_left, pre_total);
+        char text[200], a[16], b[16];
+        snprintf(a, sizeof a, "%d", pre_total - pre_left), snprintf(b, sizeof b, "%d", pre_total);
+        tr_fmt(text, sizeof text, T_LOAD_SHADERS_STUTTER, a, b);
         overlay_notice_draw(text);
     } else if (show_notice) {
         overlay_notice_draw(notice_text);
@@ -784,11 +785,12 @@ static void busy_draw(double after_ms, bool from_gl) {
     static double logged_t0;
     if (logged_t0 != phase_t0 && after_ms >= 1000) host_log("[busy] loading screen (frame running for %.0f s%s)", (now - phase_t0) / 1000, from_gl ? ", building a shader" : "");
     logged_t0 = phase_t0;
-    static const char *dots[] = {"Loading   ", "Loading.  ", "Loading.. ", "Loading..."};
+    static const char *dots[] = {"   ", ".  ", ".. ", "..."};
     int pre_total, pre_left = gl_precompile_left(&pre_total);
-    char text[80];
-    if (pre_left) snprintf(text, sizeof text, "%s\n\nPreparing shaders %d/%d", dots[tick % 4], pre_total - pre_left, pre_total);
-    else snprintf(text, sizeof text, "%s", dots[tick % 4]);
+    char text[300], line[160], a[16], b[16];
+    snprintf(a, sizeof a, "%d", pre_total - pre_left), snprintf(b, sizeof b, "%d", pre_total);
+    snprintf(text, sizeof text, "%s%s%s%s", tr(T_LOAD_LOADING), dots[tick % 4], pre_left ? "\n\n" : "",
+             pre_left ? tr_fmt(line, sizeof line, T_LOAD_SHADERS, a, b) : "");
     tick++;
     overlay_busy_draw(text);
     plat_swap();
@@ -1124,6 +1126,8 @@ static void load_config_file(void) {
             g_cfg.fps30 = atoi(v) != 0;
         } else if (!strcmp(k, "fatal_wait")) {
             g_cfg.fatal_wait = atoi(v);
+        } else if (!strcmp(k, "lang") && v[0]) {
+            g_cfg.lang = strdup(v);
         } else if (!strcmp(k, "osk")) {
             g_cfg.osk = atoi(v) != 0;
         } else if (!strcmp(k, "local") && v[0]) {
@@ -1225,6 +1229,7 @@ int main(int argc, char **argv) {
         host_log_open(NULL);
 
 
+    lang_init(); // before anything is shown
     mem_report("start");
     dev_early(); // may start the updater and quit
     if (!plat_init(g_cfg.win_w, g_cfg.win_h)) return 1;
@@ -1288,9 +1293,9 @@ int main(int argc, char **argv) {
 
     // Something on screen right away: loading and compiling the game's code takes a while on the Vita.
     {
-        char msg[1200];
-        if (g_cfg.local_dir) snprintf(msg, sizeof msg, "PokeRogue\n\nOffline game\n%s", g_cfg.local_dir);
-        else snprintf(msg, sizeof msg, "PokeRogue\n\nConnecting to %s", g_cfg.base_url);
+        char msg[1200], line[1100];
+        if (g_cfg.local_dir) snprintf(msg, sizeof msg, "PokeRogue\n\n%s\n%s", tr(T_LOAD_OFFLINE), g_cfg.local_dir);
+        else snprintf(msg, sizeof msg, "PokeRogue\n\n%s", tr_fmt(line, sizeof line, T_LOAD_CONNECTING, g_cfg.base_url));
         overlay_present(msg);
     }
 

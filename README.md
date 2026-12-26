@@ -54,6 +54,8 @@ rates. On the Vita the game shows PlayStation button icons instead of keyboard k
 - 🎮 **Made for the console:** Vita buttons as a gamepad, the rear touchpad as L2/R2, the front
   touchscreen for tapping menus, and an optional 30 fps lock.
 - 🔊 **Sound:** music, effects and cries.
+- 🌍 **Your language:** the game and the app start in the console's language if PokeRogue has it (24
+  languages), else in English. Another one picked in the game's settings is kept.
 - 🔁 **Save import and export** from the game's Manage Data menu, usable across both modes.
 - 📱 **Links as QR codes**, to open on your phone.
 
@@ -171,8 +173,8 @@ The code is [AGPL-3.0](LICENSE), the same license as PokeRogue.
 
 Fetched at build time, each under its own license: QuickJS-ng (MIT), plutovg (MIT), stb_image (MIT or public
 domain), miniz (MIT), minimp3/minimp4 (CC0), faad2 (GPL-2.0-or-later), QR-Code-generator (MIT), libcurl (curl
-license), OpenSSL, vitaGL (LGPL-3.0), Mozilla's CA bundle (MPL-2.0), the 8x8 bitmap font (public domain) and
-VitaShell's package header template for dev builds' installs (GPL-3.0).
+license), OpenSSL, vitaGL (LGPL-3.0), Mozilla's CA bundle (MPL-2.0), the 8x8 bitmap font (public domain),
+GNU Unifont for the app's translated texts (SIL OFL 1.1 or GPL-2.0-or-later with the font exception) and VitaShell's package header template for dev builds' installs (GPL-3.0).
 </details>
 
 ---

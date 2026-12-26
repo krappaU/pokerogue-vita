@@ -500,7 +500,7 @@ static bool read_compiled(JSContext *ctx, char *bc, size_t blen, const char *bc_
                           JSValue *fn, double *t_load) {
     char msg[600];
     if (blen > 512 * 1024) {
-        snprintf(msg, sizeof msg, "PokeRogue\n\nLoading game code\n%s (%lu KB)", base, (unsigned long)(blen / 1024));
+        snprintf(msg, sizeof msg, "PokeRogue\n\n%s\n%s (%lu KB)", tr(T_LOAD_CODE), base, (unsigned long)(blen / 1024));
         overlay_present(msg);
     }
     double t = host_now_ms();
@@ -541,7 +541,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
     // 2. The source (and for other modules, compiled code found by its hash)
     if (!cached) {
         double t = host_now_ms();
-        snprintf(msg, sizeof msg, "PokeRogue\n\nDownloading game code\n%s", base);
+        snprintf(msg, sizeof msg, "PokeRogue\n\n%s\n%s", tr(T_LOAD_DOWNLOAD), base);
         overlay_present(msg);
         src = net_get_sync(url, &len, &status);
         t_fetch = host_now_ms() - t;
@@ -561,8 +561,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
     }
     // 3. Compile it
     if (!cached) {
-        snprintf(msg, sizeof msg, "PokeRogue\n\nPreparing game code\n%s (%lu KB)\n\nThe first start after an update takes a while.", base,
-                 (unsigned long)(len / 1024));
+        snprintf(msg, sizeof msg, "PokeRogue\n\n%s\n%s (%lu KB)\n\n%s", tr(T_LOAD_PREPARE), base, (unsigned long)(len / 1024), tr(T_LOAD_FIRST));
         overlay_present(msg);
         double t = host_now_ms();
         size_t flen = 0;
@@ -1159,6 +1158,28 @@ static JSValue n_show_message(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_UNDEFINED;
 }
 
+// tr(name, ...args): one of the app's own texts (lang.c) with {0}, {1}... filled in
+static JSValue n_tr(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *name = JS_ToCString(ctx, argv[0]), *args[8] = {0};
+    int id = name ? tr_find(name) : -1, n = 0;
+    for (; n < 8 && n + 1 < argc; n++)
+        if (!(args[n] = JS_ToCString(ctx, argv[n + 1]))) break;
+    char out[2048];
+    if (id >= 0) tr_fill(out, sizeof out, id, args, n);
+    JSValue v = JS_NewString(ctx, id >= 0 ? out : name ? name : "");
+    for (int i = 0; i < n; i++) JS_FreeCString(ctx, args[i]);
+    JS_FreeCString(ctx, name);
+    return v;
+}
+
+// setLang(code): the app's texts from here on (js/lang.js)
+static JSValue n_set_lang(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *code = JS_ToCString(ctx, argv[0]);
+    if (code) lang_set(code);
+    JS_FreeCString(ctx, code);
+    return JS_UNDEFINED;
+}
+
 // showLink(url, caption): a link the game opens, as a QR code over the game (dialogs.c)
 static JSValue n_show_link(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *url = JS_ToCString(ctx, argv[0]);
@@ -1598,6 +1619,8 @@ static JSValue n_dev_send_bench_log(JSContext *ctx, JSValueConst this_val, int a
 
 static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("randomBytes", 1, n_random_bytes),
+    JS_CFUNC_DEF("tr", 1, n_tr),
+    JS_CFUNC_DEF("setLang", 1, n_set_lang),
     JS_CFUNC_DEF("showLink", 2, n_show_link),
     JS_CFUNC_DEF("notice", 1, n_notice),
     JS_CFUNC_DEF("gamefixMissed", 0, n_gamefix_missed),
@@ -1658,6 +1681,7 @@ JSContext *host_js_init(void) {
     JS_SetPropertyStr(ctx, native, "baseURL", JS_NewString(ctx, g_cfg.base_url));
     JS_SetPropertyStr(ctx, native, "jsDir", JS_NewString(ctx, g_cfg.js_dir));
     JS_SetPropertyStr(ctx, native, "version", JS_NewString(ctx, host_version_string()));
+    JS_SetPropertyStr(ctx, native, "consoleLang", JS_NewString(ctx, lang_console()));
     JS_SetPropertyStr(ctx, native, "dataDir", JS_NewString(ctx, g_cfg.data_dir));
 #ifdef PKR_DEBUG
     JS_SetPropertyStr(ctx, native, "debug", JS_TRUE); // debug build: debug.js, the probes' hooks
