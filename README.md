@@ -40,10 +40,6 @@ memory card**. Think of the online and offline modes of
   </tr>
 </table>
 
-<sub>Captured, like the clip above, from the desktop version used for development, which runs the same code at the
-Vita's 960x544. It is faster than the console: see [Good to know](#good-to-know) for the Vita's frame
-rates. On the Vita the game shows PlayStation button icons instead of keyboard keys.</sub>
-
 <a id="features"></a>
 <p align="center"><a href="#features"><img src="docs/readme/h-features.png" alt="Features" width="100%"></a></p>
 
