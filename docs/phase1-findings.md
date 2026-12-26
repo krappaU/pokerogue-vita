@@ -3030,3 +3030,12 @@ The other three fixes for log322's black first battle frame:
 - Live game to the battle menu in de, ja, ru, th, hi, zh-Hans, ko, en; a pick (fr on a Russian "console") is kept
   over the restart.
 - **To check on the console:** the language read from the system settings, and the texts on the start screen.
+
+### 1.4.10 on the console: languages, and shaders "recompiled" (log361-363, 2026-12-26)
+- The console's Russian was read and the game started in it; English picked in the game was kept over two starts.
+- All 35 sprite and field shader copies are made again at each start, from vitaGL's cache on the card: 1.4, 1.1 and
+  7.2 s in the three starts (0.8 s in log356, 1.5 s in log359), median 22-26 ms each. "Preparing shaders N/35" shows
+  meanwhile, as if they were compiled.
+- log363's 7.2 s is five copies at 0.6-1.8 s and thirty as fast as ever. The same five had loaded in 20-34 ms a
+  minute before, and the card was busy: localStorage.json took 3.7 s to write then (0.2 s otherwise). So most likely
+  slow reads, not compiling; the log doesn't say which a build was.
