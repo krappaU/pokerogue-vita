@@ -33,7 +33,8 @@ if [ -f .cache/private/libshacccg.suprx ]; then
   cp -r "tests/$NAME/." "$DATA/$NAME/"
   cp scripts/probe_verify_*.js "$DATA/$NAME/"
   [ -d third_party/test ] && cp -r third_party/test/. "$DATA/$NAME/"
-  printf 'local=%s\nprofile=0\nlog=1\n' "$NAME" > "$DATA/config.txt"
+  # video=force: Vita3K has its own SceAvPlayer, but not the system module it is loaded from
+  printf 'local=%s\nprofile=0\nlog=1\nvideo=force\n' "$NAME" > "$DATA/config.txt"
 else
   MODE=boot
   echo "(no .cache/private/libshacccg.suprx: checking the boot only)"

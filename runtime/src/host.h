@@ -38,6 +38,9 @@ typedef struct {
     bool gpu_profile;        // config.txt gpuprofile=1 (debug builds): GPU time per shader, one frame every 10 s
     bool no_shader_fix;      // config.txt shaderfix=0 (debug builds): the game's shaders without js/webgl.js's rewrites
     bool no_precompile;      // config.txt precompile=0 (debug builds): shader variants only built when first drawn
+    bool no_video;           // config.txt video=0: no video pictures (the evolution's background)
+    bool video_force;        // config.txt video=force: play even if the player's module doesn't load (Vita3K has its own)
+    int video_mem;           // config.txt videomem=contiguous|video: the decoder's memory (-1: video.c decides)
     bool no_gamefix;         // config.txt gamefix=0: the game's code without gamefix.c's rewrites
     bool no_keep_draw;       // config.txt keepdraw=0 (debug builds): containers drawn anew every frame (fastpath4.c)
     int profile_rate;        // JS operations between samples (config.txt profile_rate=N; 0: QuickJS's 10000)
@@ -51,6 +54,15 @@ typedef struct {
 } host_config;
 
 extern host_config g_cfg;
+
+// ---------------------------------------------------------------- video (video.c)
+
+// Where the decoder's buffers come from: contiguous main RAM, video RAM, or no video at all.
+enum { VIDEO_CONTIGUOUS, VIDEO_VRAM, VIDEO_OFF };
+int video_memory(void);
+void video_reserve(void); // takes it, or moves on to the next mode for the next start
+void video_register(JSContext *ctx, JSValue native);
+bool video_source(JSContext *ctx, JSValueConst obj, unsigned *tex, int *w, int *h);
 
 // ---------------------------------------------------------------- logging / time
 
@@ -95,6 +107,19 @@ typedef struct {
 
 bool plat_init(int w, int h);
 // Starts the audio output thread: it calls mix(out, frames) for interleaved 16-bit stereo at `rate`.
+// One video at a time (video.c). plat_video_frame: a new frame comes as a GL texture with its first row at
+// the top, valid until the next call.
+typedef struct plat_video plat_video;
+enum { PLAT_VIDEO_NONE, PLAT_VIDEO_FRAME, PLAT_VIDEO_END, PLAT_VIDEO_FAILED };
+plat_video *plat_video_open(const char *path);
+bool plat_video_reserve(void); // the decoder's memory, at start; false: this mode has none
+int plat_video_frame(plat_video *v, unsigned *tex, int *w, int *h, double *seconds);
+#if defined(PKR_DEBUG) && defined(__vita__)
+bool video_first(void);                              // is this the first upload of a video?
+void video_sample(int x, int y, int *yy, int *cb, int *cr); // the decoder's last frame at x, y
+#endif
+void plat_video_pause(plat_video *v, bool paused);
+void plat_video_close(plat_video *v);
 bool plat_audio_start(int rate, void (*mix)(int16_t *out, int frames));
 // From inside a worker thread: pin it to a CPU core and set its priority relative to the main
 // thread's (negative = more urgent) (Vita).
@@ -249,6 +274,8 @@ bool overlay_active(void);
 void overlay_hud_draw(const char *text); // debug line over the game (top-right)
 void overlay_busy_draw(const char *text); // full-screen message during a long frame (caller swaps)
 void overlay_notice_draw(const char *text); // short line over the game (bottom-left)
+void overlay_upload(unsigned tex, const uint8_t *rgba, int w, int h); // into tex, which stays bound
+void overlay_blit(unsigned src, unsigned dst, int w, int h, bool flip_y); // src drawn into dst (gl.c)
 void overlay_blit_text(uint8_t *px, int W, int H, int x, int y, const char *text, int scale, const uint8_t rgba[4]);
 void overlay_image_draw(const uint8_t *rgba, int w, int h, bool changed, int *ox, int *oy);
 void overlay_rgba_at(int slot, const uint8_t *rgba, int w, int h, bool changed, float x, float y, float dw, float dh);

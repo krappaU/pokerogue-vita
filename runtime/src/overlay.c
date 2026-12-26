@@ -139,7 +139,11 @@ static void build_message(textbox *tb, const char *text, int scale, const uint8_
 
 static void upload(GLuint *tex, const uint8_t *px, int w, int h) {
     if (!*tex) glGenTextures(1, tex);
-    glBindTexture(GL_TEXTURE_2D, *tex);
+    overlay_upload(*tex, px, w, h);
+}
+
+void overlay_upload(unsigned tex, const uint8_t *px, int w, int h) {
+    glBindTexture(GL_TEXTURE_2D, tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -215,6 +219,32 @@ static void end_draw(void) {
     glDisableVertexAttribArray(a_uv);
     glDisable(GL_BLEND);
     gl_vao_restore(); // Phaser 4 assumes its vertex array is still bound
+}
+
+// Draws src, a video frame, over all of dst (w x h, both). flip_y: dst gets the picture
+// bottom row first, as WebGL's UNPACK_FLIP_Y uploads it. The caller puts the game's GL state
+// back (gl_restore_state).
+void overlay_blit(unsigned src, unsigned dst, int w, int h, bool flip_y) {
+    static GLuint fbo;
+    int sw, sh;
+    begin_draw(&sw, &sh);
+    if (!fbo) glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
+    glViewport(0, 0, w, h);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    float v0 = flip_y ? 1 : 0, v1 = 1 - v0; // of src at dst's first row
+    float quad[] = {-1, -1, 0, v0, 1, -1, 1, v0, -1, 1, 0, v1, 1, 1, 1, v1};
+    glBindTexture(GL_TEXTURE_2D, src);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
+    glVertexAttribPointer(a_pos, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
+    glVertexAttribPointer(a_uv, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    end_draw();
 }
 
 static const uint8_t TEXT_FG[4] = {245, 235, 250, 255}, CLEAR[4] = {0, 0, 0, 0};

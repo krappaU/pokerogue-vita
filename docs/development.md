@@ -302,6 +302,11 @@ without a copy.
   server by itself, as kind `bench` ("benchmark" in the list) with "| shader benchmark" after the
   build. Remove the line to play again. Since 0.89 it is also a mode of the start screen
   ("Shader benchmark", shown when the build carries `bench/`), next to online and offline.
+- Video (`src/video.c`, 1.4.8): `video=0` in config.txt turns it off. The decoder's memory is kept from
+  vitaGL at start: contiguous RAM first, then video RAM, then no video, moving on at the start after two
+  videos in a row that crashed or gave no picture (`<data>/video/memory.txt`: mode 0-2, failed starts; delete
+  it to begin again). `videomem=contiguous` or `videomem=video` forces one. The desktop has no
+  decoder: it plays coloured quarters of the file's size and length (`src/video_sdl.c`).
 - Start screen of debug builds (dev and profiling builds, the desktop; 0.89): below the modes,
   toggles for config.txt's on/off options (gamefix, shaderfix, precompile, keepdraw, sample, hud,
   gpuprofile, plainshaders, nettrace). D-pad (left/right between the two columns) and cross, or

@@ -18,6 +18,7 @@ Linux (SDL2 + OpenGL ES 2), where most development and testing happens headless 
 | `src/fastpath.c` | Phaser's container walk, sprite batching, uniforms and flushes in C (see `js/fastpath.js`) |
 | `src/fastpath4.c` | the same for Phaser 4 (the game's since 2026-12): uniforms, images/sprites/texts and containers in C, containers that didn't change drawn from what they gave last time (`keepdraw=0` in config.txt, debug builds: off) (see `js/fastpath4.js`) |
 | `src/audio.c`, `src/audio_m4a.c` | Web Audio backend: decoder thread (WAV, MP3, AAC) and mixer |
+| `src/video.c`, `src/video_vita.c`, `src/video_sdl.c` | the game's videos (the evolution's background): the Vita's hardware decoder, a test picture on the desktop |
 | `src/savecrypt.c` | native AES for the game's save encryption (crypto-js compatible) |
 | `src/launcher.c`, `src/offline_install.c` | start screen; downloading/updating the offline game |
 | `src/osk.c`, `src/dialogs.c`, `src/overlay.c` | built-in keyboard; QR codes, notices, file picker; status screens |

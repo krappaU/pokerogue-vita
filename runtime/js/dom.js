@@ -355,8 +355,43 @@
     set src(v) { this.setAttribute("src", v); }
   }
   class HTMLAudioElement extends HTMLMediaElement {}
-  // Video is not decoded: a video "loads" instantly as a 2x2 black frame so the game's loader and
-  // Video objects keep working (WebGL uploads the frame as an ImageData-like source).
+  // Video: one at a time is decoded (src/video.c), from a file in <data>/video/. A video whose file isn't
+  // there yet is downloaded in the background; until then, and wherever there is no decoder, the
+  // element is a stand-in that "loads" and "plays" without ever giving a frame (Phaser draws nothing).
+  // The game has two: the evolution's background, and an intro over its loading screen, which stays
+  // a stand-in (frames take seconds while the game loads).
+  const videoFiles = new Map(); // URL -> {path, size} | "busy" | "failed"
+  function videoFile(url) {
+    if (!N.video || /\/intro[^/]*$/.test(url)) return null;
+    let f = videoFiles.get(url);
+    if (typeof f === "string") return null;
+    if (!f) {
+      const name = url.startsWith("data:") ? "data.mp4" : url.replace(/[?#].*$/, "").replace(/^.*\//, "").replace(/[^\w.-]/g, "_");
+      const path = "video/" + name, info = url.startsWith("data:") ? null : N.readFile(path + ".txt"); // "size url"
+      const m = info && /^(\d+) (.*)$/.exec(info);
+      if (m && m[2] === url) videoFiles.set(url, f = { path, size: +m[1] });
+      else {
+        videoFiles.set(url, "busy");
+        fetchBytes(url).then((ab) => {
+          N.log("[video] " + name + ": " + ab.byteLength + " bytes downloaded");
+          // written on their own thread, in this order
+          const ok = N.writeFileLater(path, ab) && (url.startsWith("data:") || N.writeFileLater(path + ".txt", ab.byteLength + " " + url));
+          videoFiles.set(url, ok ? { path, size: ab.byteLength } : "failed");
+        }).catch((e) => { videoFiles.delete(url); N.log("[video] " + name + ": " + e); });
+        return null;
+      }
+    }
+    if (N.videoFileSize(f.path) === f.size) return f.path;
+    if (f.missed = (f.missed || 0) + 1, f.missed > 20) videoFiles.delete(url); // never written, or deleted: again
+    return null;
+  }
+  let playing = null; // the element the decoder works for
+  function videoStop(v) {
+    if (playing !== v) return;
+    playing = null;
+    v._playing = false;
+    N.videoClose();
+  }
   class HTMLVideoElement extends HTMLMediaElement {
     constructor(t) {
       super(t);
@@ -367,11 +402,23 @@
       this.playsInline = true;
       this.preload = "auto";
       this.crossOrigin = null;
+      this.ended = false;
+      this._playing = false; // src/video.c: uploads of this element take the decoder's frame
+      this._callbacks = new Map();
+      this._nextCallback = 1;
     }
     canPlayType(t) { return /video\/(mp4|webm)/.test(t) ? "probably" : super.canPlayType(t); }
     get src() { return this._attrs.src || ""; }
     set src(v) { this.setAttribute("src", v); this.load(); }
+    get currentSrc() { return this._attrs.src ? N.resolveURL(g.location.href, this._attrs.src) : ""; }
+    removeAttribute(k) {
+      super.removeAttribute(k);
+      if (k === "src") videoStop(this);
+    }
     load() {
+      videoStop(this);
+      this.ended = false;
+      if (this._attrs.src) videoFile(this._url());
       if (this._loading) return;
       this._loading = true;
       g.setTimeout(() => {
@@ -380,9 +427,63 @@
         for (const e of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"]) this.dispatchEvent(new Event(e));
       }, 0);
     }
-    play() { this.paused = false; g.setTimeout(() => this.dispatchEvent(new Event("playing")), 0); return Promise.resolve(); }
-    requestVideoFrameCallback() { return 0; }
-    cancelVideoFrameCallback() {}
+    _url() { const s = this._attrs.src; return /^(data|blob):/.test(s) ? s : this.currentSrc; }
+    play() {
+      this.paused = false;
+      this.ended = false;
+      if (playing === this) N.videoPause(false);
+      else {
+        const file = this._attrs.src && videoFile(this._url());
+        if (file) {
+          if (playing) { const p = playing; videoStop(p); p.paused = true; }
+          if (N.videoOpen(file)) { playing = this; this._playing = true; }
+        }
+      }
+      g.setTimeout(() => this.dispatchEvent(new Event("playing")), 0);
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+      if (playing === this) N.videoPause(true);
+    }
+    requestVideoFrameCallback(fn) { this._callbacks.set(this._nextCallback, fn); return this._nextCallback++; }
+    cancelVideoFrameCallback(id) { this._callbacks.delete(id); }
+  }
+  rt.frameHooks.push((now) => {
+    const v = playing;
+    if (!v || v.paused) return;
+    const r = N.videoFrame();
+    if (r === null) return;
+    if (r) {
+      v.currentTime = r[0];
+      v.videoWidth = r[1], v.videoHeight = r[2];
+      const cbs = [...v._callbacks.values()];
+      v._callbacks.clear();
+      const meta = { mediaTime: r[0], width: r[1], height: r[2], presentationTime: now, expectedDisplayTime: now };
+      for (const cb of cbs) cb(now, meta);
+      return;
+    }
+    playing = null; // the decoder is closed already
+    v._playing = false;
+    if (r === undefined) { N.log("[video] stopped: no picture"); return; } // a stand-in again
+    if (v.loop) { v.play(); return; }
+    v.ended = v.paused = true;
+    v.dispatchEvent(new Event("ended"));
+  });
+  // The game's videos are downloaded ahead of use, once (the evolution's: 4.9 MB), a minute or so
+  // into the game: the first evolution shows it then.
+  if (N.video) {
+    let frames = 0;
+    const hook = () => {
+      const game = rt.renderer && rt.renderer.game;
+      if (!game || ++frames < 2500) return;
+      rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1);
+      try {
+        const cache = game.cache.video;
+        for (const k of cache.getKeys()) videoFile(N.resolveURL(g.location.href, cache.get(k).url));
+      } catch (e) { N.log("[video] " + e); }
+    };
+    rt.frameHooks.push(hook);
   }
 
   // ---------------------------------------------------------------- images

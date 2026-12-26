@@ -1111,7 +1111,6 @@ left as the next threshold / 1.5, but since 0.93 the threshold is sometimes set 
 reserve, so it fired early. main.c now keeps what each collection left (its own, and QuickJS's, whose
 threshold is 1.5x that), and the save-time collection also needs at least 8 MB of growth since.
 
-
 ### The party screen and its texts (log150, 0.96, 2026-10-23; runtime 0.98)
 The party screen is built anew each time it opens and destroyed when it closes: six slots with ~6
 texts each (36 for a full party), plus sprites, icons and containers. On the Vita that was a ~330 ms
@@ -3039,3 +3038,34 @@ The other three fixes for log322's black first battle frame:
 - log363's 7.2 s is five copies at 0.6-1.8 s and thirty as fast as ever. The same five had loaded in 20-34 ms a
   minute before, and the card was busy: localStorage.json took 3.7 s to write then (0.2 s otherwise). So most likely
   slow reads, not compiling; the log doesn't say which a build was.
+
+### The evolution's background video (runtime 1.4.8, game 1.12.3.3, desktop, 2026-12-25)
+- From reading https://github.com/Federicoilgrandebardo/vampire-survivors-vita (a C rewrite of the Phaser 3.55
+  game on raylib and vitaGL). Its other findings we had already: no wait for the GPU before a swap, waiting for
+  the vblank (without it a buffer still on screen was cleared: black flashes), no multisampling, sound
+  off the main thread, no full copy of a vertex buffer per flush.
+- The game plays `evo_bg.mp4` (H.264 Baseline, 734x304, 15 fps, 11.5 s, 4.9 MB, no sound) behind evolutions,
+  form changes and one mystery encounter; until now nothing was drawn there. It is downloaded once, about a
+  minute into the game, to `<data>/video/`, and played with SceAvPlayer (`src/video_vita.c`). Each frame is
+  drawn into Phaser's own texture (one quad, 15 times a second), so the decoder's memory is only read there.
+- Memory: that port measured ~10 MB of buffers for 640x336, each its own memory block. vitaGL's contiguous
+  pool goes from 16 to 8 MB (log351: all 16 free, and 10 MB more outside vitaGL), which leaves 18 MB. The port
+  only proved video RAM; whether the decoder takes contiguous RAM is **to be seen on the console**. If it
+  doesn't, the app moves to video RAM (vitaGL's 95 -> 81 MB) by itself, then to no video.
+- Checked on the desktop: tests/videos (a Phaser 4 Video object used as the game does), and an evolution in the
+  offline game, with a test picture in place of the decoder's.
+- In Vita3K (its own SceAvPlayer; CI's tests/videos): opening, playing, looping, pausing and closing work, and the
+  decoded bytes are right (red Y 81 Cb 90 Cr 240, in that order). **The picture could not be checked there**: what
+  the GPU draws into a texture stays black. Phaser's own render texture did too, drawn next to ours in the
+  same frame, and those work on the console. Waiting for the GPU made an ordinary texture's copy show but not
+  the decoder's; not explained. (`disable-surface-sync: false` changed nothing.)
+- So debug builds log, once per video, `[video] frame 20, middle: decoded Y Cb Cr, drawn RGBA`: the drawn colour
+  should be the decoded one (R = 1.164(Y-16) + 1.596(Cr-128), ...), alpha 255. **To be read on the console.**
+- **On the console (log358, 1.4.8): no picture.** The player asks for 768 KB and one block of 10 MB; the big one
+  was refused with 18 MB of contiguous RAM free. vitaGL gets its contiguous block without asking for an alignment,
+  this code asked with one. Since 1.4.11 asked for vitaGL's way first, with every error in the log, and at the start
+  (`[video] 10240 KB of ...`), not at the first video; a mode whose memory can't be had is left for the next
+  start. The evolution went on without its background, as before.
+- Tried and removed: the GPU's busy share from the count of finished scenes it keeps for vitaGL (query_fence), read
+  twice a millisecond. In log358 it said 19 ms a frame where the glFinish sample said 6.5 ms: a scene also counts as
+  unfinished while it waits for the display to let go of its buffer.

@@ -65,6 +65,7 @@ host_config g_cfg = {
     .exit_after_frames = 0,
     .busy_after_ms = 2500,
     .fatal_wait = -1, // 120 s
+    .video_mem = -1,
     .max_textures = 4, // Phaser's shader picks a sprite's texture with an if per unit: 16 cost GPU time
 #ifdef PKR_PROFILE_BUILD
     // profiling build (CMake PKR_PROFILE_BUILD): sample from the start, ten times as often, by time
@@ -932,6 +933,9 @@ static void save_screenshot(const char *path) {
 //   log=1                           write log.txt (player builds; debug builds always do)
 //   audiokeep=10                    MB of decoded cries and sounds kept (audio.c; 0: none)
 //   gamefix=0                       the game's code exactly as it is, without gamefix.c's rewrites
+//   video=0                         no video pictures: the evolution's moving background stays plain (video.c)
+//   videomem=contiguous|video       where the video decoder's memory comes from (default: contiguous RAM, then
+//                                   video RAM, then no video, moving on when two videos in a row failed)
 //   fps30=1                         30 fps lock: a frame every other vblank (also on the start screen,
 //                                   and L + R + SQUARE in game)
 // Debug builds only (dev, profiling and desktop builds; PKR_DEBUG in CMakeLists.txt):
@@ -1124,6 +1128,11 @@ static void load_config_file(void) {
 #endif
         } else if (!strcmp(k, "fps30")) {
             g_cfg.fps30 = atoi(v) != 0;
+        } else if (!strcmp(k, "video")) {
+            g_cfg.video_force = !strcmp(v, "force"); // the emulator test (tests/run_vita3k_page.sh)
+            g_cfg.no_video = !g_cfg.video_force && atoi(v) == 0;
+        } else if (!strcmp(k, "videomem")) {
+            g_cfg.video_mem = !strcmp(v, "video") ? VIDEO_VRAM : VIDEO_CONTIGUOUS;
         } else if (!strcmp(k, "fatal_wait")) {
             g_cfg.fatal_wait = atoi(v);
         } else if (!strcmp(k, "lang") && v[0]) {
