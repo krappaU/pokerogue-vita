@@ -3069,3 +3069,10 @@ The other three fixes for log322's black first battle frame:
 - Tried and removed: the GPU's busy share from the count of finished scenes it keeps for vitaGL (query_fence), read
   twice a millisecond. In log358 it said 19 ms a frame where the glFinish sample said 6.5 ms: a scene also counts as
   unfinished while it waits for the display to let go of its buffer.
+- **1.4.11 on the console (log368, 2026-12-26): it plays.** Both blocks (10 and 1 MB) were given in contiguous RAM at the
+  first try. One evolution (wave 11): opened in 309 ms (a 0.64 s frame), first picture after 870 ms, closed in
+  52 ms, no error. Frame 20: decoded Y 63 Cb 131 Cr 124, drawn 47 56 61 255; the formula gives 48 57 61, so the
+  colours are right.
+- The 9 s with the evolution: 32 fps, JS median 27.7 ms, GPU 20 ms (before it 58 fps, 14.3 and 17.4 ms; battles in
+  the same log 43-54 fps). How much of that is the video and how much the game's evolution scene isn't measured.
+- The rest of the log (5 minutes, waves 11-12 with two retries): no errors, every speed-up fits, the 35 shader copies in 0.8 s.
