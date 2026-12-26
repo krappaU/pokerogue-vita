@@ -71,6 +71,7 @@ static struct {
 // each one saves 6 MB of video memory. Drawing into them is scaled to match.
 #define RT_SCALE 0.5f
 static uint8_t tex_scaled[65536];
+static GLuint video_tex; // the game's texture with the video's frame (tex_image_video)
 // The framebuffers whose color texture is a half-size one, by id. vitaGL's framebuffer ids are
 // addresses (its textures' are small indices), so a table indexed by id never matched there: the
 // console drew into half-size textures at full scale, twice as big (1.1.13: the summary's
@@ -490,6 +491,7 @@ FN(w_deleteTexture) {
         tex_account(id, 0);
         tex_forget(ctx, id);
         if (id < 65536) tex_scaled[id] = 0;
+        if (id == video_tex) video_tex = 0;
         glDeleteTextures(1, &id);
         obj_dead(A(0));
     }
@@ -2050,8 +2052,48 @@ FN(w_texImage2D) {
     return r;
 }
 
+// The <video> playing now (video.c): its frame is drawn into the bound texture on the GPU.
+static int video_w, video_h; // the size of video_tex's storage
+static bool tex_image_video(JSContext *ctx, int target, int level, JSValueConst obj, int *ow, int *oh) {
+    unsigned src;
+    int w, h;
+    GLuint id = bound_tex_id();
+    if (target != GL_TEXTURE_2D || level || !id || !video_source(ctx, obj, &src, &w, &h)) return false;
+    if (id != video_tex || w != video_w || h != video_h) {
+        glTexImage2D(target, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        tex_account(id, (size_t)w * h * 4);
+        tex_forget(ctx, id);
+        if (id < 65536) tex_scaled[id] = 0;
+        video_tex = id, video_w = w, video_h = h;
+    }
+    overlay_blit(src, id, w, h, st.flip_y);
+#if defined(PKR_DEBUG) && defined(__vita__)
+    // Once per video: what the decoder gave and what the GPU made of it, in the middle of the picture. For
+    // the log: the emulator can't show whether this step works (docs/phase1-findings.md, 1.4.8).
+    static int n;
+    n = video_first() ? 0 : n + 1;
+    if (n == 20) {
+        glFinish();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, id);
+        const uint8_t *px = vglGetTexDataPointer(GL_TEXTURE_2D);
+        int stride = (w + 7) & ~7, row = st.flip_y ? h - 1 - h / 2 : h / 2, yy, cb, cr;
+        video_sample(w / 2, h / 2, &yy, &cb, &cr);
+        if (px) {
+            px += ((size_t)row * stride + w / 2) * 4;
+            host_log("[video] frame 20, middle: decoded Y %d Cb %d Cr %d, drawn RGBA %d %d %d %d", yy, cb, cr, px[0], px[1], px[2], px[3]);
+        }
+    }
+#endif
+    gl_restore_state();
+    *ow = w, *oh = h;
+    return true;
+}
+
 static JSValue tex_image_2d(JSContext *ctx, int argc, JSValueConst *argv, int *ow, int *oh) {
     int target = gi(ctx, A(0)), level = gi(ctx, A(1)), ifmt = gi(ctx, A(2));
+    if (argc == 6 && tex_image_video(ctx, target, level, A(5), ow, oh)) return JS_UNDEFINED;
+    if (level == 0 && video_tex && bound_tex_id() == video_tex) video_tex = 0; // new storage
     if (argc == 6) {
         int fmt = gi(ctx, A(3)), type = gi(ctx, A(4)), w, h;
         bool owned, fr;

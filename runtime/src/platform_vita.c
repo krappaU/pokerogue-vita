@@ -19,6 +19,7 @@
 #include <psp2/power.h>
 #include <psp2/system_param.h>
 #include <psp2/touch.h>
+#include <psp2/gxm.h>
 #include <vitaGL.h>
 
 #include "host.h"
@@ -161,6 +162,10 @@ bool plat_init(int w, int h) {
     //    the system's installer needs in dev builds (0.59 gave vitaGL all of it, and PAF failed to
     //    load with "no free physical page"; devtools.c also calls the installer before this init).
     // vitaGL fills them in that order (video RAM first for textures); after them comes the heap.
+    // The video decoder's buffers (video_vita.c, ~10 MB for the evolution's background) must be memory
+    // blocks of their own: 8 MB less of contiguous RAM for vitaGL leaves 18 of an app's 26 MB, or 14 MB
+    // less of video RAM when contiguous RAM turned out not to work (video.c).
+    int vmem = video_memory(), vram_mb = vmem == VIDEO_VRAM ? 81 : 95, contiguous_mb = vmem == VIDEO_CONTIGUOUS ? 8 : 16;
     // Compiled shaders are kept in <data>/shader-cache (vitaGL's HAVE_SHADER_CACHE, keyed by a hash
     // of each shader's source): compiling one takes ~1 s here, so later starts and shader variants
     // (gl.c) skip that after the first time.
@@ -169,10 +174,11 @@ bool plat_init(int w, int h) {
     sceIoMkdir(cache, 0777);
     vglSetShaderCachePath(cache);
     // Note: the return value only says whether vitaGL fell back to another resolution.
-    if (vglInitWithCustomSizes(0, SCREEN_W, SCREEN_H, 64 * 1024 * 1024, 95 * 1024 * 1024, 16 * 1024 * 1024,
+    if (vglInitWithCustomSizes(0, SCREEN_W, SCREEN_H, 64 * 1024 * 1024, vram_mb * 1024 * 1024, contiguous_mb * 1024 * 1024,
                                4 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
         host_log("vitaGL: requested resolution unavailable, using a fallback");
     vglWaitVblankStart(GL_TRUE);
+    video_reserve();
 
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);

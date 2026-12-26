@@ -181,7 +181,8 @@ Features and checks:
 - Untested on the console: save import/export and the restart after an import (0.41), QR links (0.40).
 - Login uses the built-in keyboard; Discord/Google sign-in can't work (a QR code explains it).
 - Most game settings are untested; the game's "submit" button (touchpad click) is unmapped.
-- Video elements show a stand-in frame (no video decoding).
+- Video (1.4.8): the evolution's background is decoded by the hardware (`src/video.c`); to be confirmed on the
+  console. The intro over the loading screen stays a stand-in.
 
 ## Requirements on the Vita
 - HENkaku or Ensō, with unsafe homebrew enabled; VitaShell to install builds (over FTP or USB)

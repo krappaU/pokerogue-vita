@@ -53,7 +53,7 @@ Each is checked frame by frame against Phaser with `probe_verify_render.js`,
 | Starter select | yes (0.29) | 7.34 → 5.19 ms |
 | Battle (command menu) | yes (0.29, 0.38) | 3.46 → 2.86 ms; JS per frame 3.6 → 2.9 ms (0.38) |
 | Shop / rewards, party, summary, Pokédex, egg hatch, menus, settings, mystery encounters, login | no | Draw through the same paths; not yet probed or timed |
-| Evolution and other video | n/a | Stand-in frame (no video decoding) |
+| Evolution and other video | Yes | The Vita's hardware decoder, each frame drawn into Phaser's texture (`src/video.c`, 1.4.8) |
 
 On the Vita, battles run at 10-20 fps (0.38-0.41 logs).
 

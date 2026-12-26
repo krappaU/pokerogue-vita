@@ -63,7 +63,7 @@ target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
 target_compile_definitions(miniz PUBLIC MINIZ_NO_TIME)  # changes struct layouts: users must agree
 target_compile_options(miniz PRIVATE -w)
 
-set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/fastpath4.c src/battle.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c src/lang.c)
+set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/fastpath4.c src/battle.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c src/lang.c src/video.c)
 # The app's own texts and the glyphs they use.
 set(UI_LANG_H ${CMAKE_CURRENT_BINARY_DIR}/generated/ui_lang.h)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -88,7 +88,7 @@ if(VITA)
   # the GC's marking); the desktop build (CMake's default flags) always had it.
   set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG -marm -mcpu=cortex-a9 -mfpu=neon")
   set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -g -DNDEBUG -marm -mcpu=cortex-a9 -mfpu=neon")
-  add_executable(pokerogue-rt ${RT_SRC} src/platform_vita.c src/vita_compat.c)
+  add_executable(pokerogue-rt ${RT_SRC} src/platform_vita.c src/video_vita.c src/vita_compat.c)
   # Our own libcurl build (scripts/build_vita_curl.sh): the prebuilt one is ABI-incompatible with
   # VitaSDK's OpenSSL 1.1.
   target_include_directories(pokerogue-rt BEFORE PRIVATE third_party/vita-curl/include)
@@ -103,7 +103,7 @@ if(VITA)
     vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub
     SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceAppMgr_stub SceCommonDialog_stub
     SceCtrl_stub SceTouch_stub ScePower_stub SceSysmodule_stub SceNet_stub SceNetCtl_stub SceAppUtil_stub
-    SceLibKernel_stub SceIofilemgr_stub SceRtc_stub SceAudio_stub faad
+    SceLibKernel_stub SceIofilemgr_stub SceRtc_stub SceAudio_stub SceAvPlayer_stub faad
     stdc++ pthread m)
   # vita-elf-create appends its tables after the code segment; with the default 64 KiB alignment the
   # gap before the data segment depends on code size and was once too small ("segment 1 overlaps").
@@ -161,7 +161,7 @@ if(VITA)
   set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
   vita_create_vpk(pokerogue-${PKR_VERSION}${PKR_VPK_SUFFIX}.vpk "${PKR_TITLE_ID}" eboot.bin VERSION "${PKR_SFO_VERSION}" NAME "PokeRogue" ${VPK_FILES})
 else()
-  add_executable(pokerogue-rt ${RT_SRC} src/platform_sdl.c)
+  add_executable(pokerogue-rt ${RT_SRC} src/platform_sdl.c src/video_sdl.c)
   target_include_directories(pokerogue-rt PRIVATE src third_party/stb third_party)
   target_compile_options(pokerogue-rt PRIVATE -Wall -Wno-unused-function -Wno-missing-braces)
   find_package(PkgConfig REQUIRED)

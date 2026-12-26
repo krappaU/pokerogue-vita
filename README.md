@@ -175,6 +175,8 @@ Fetched at build time, each under its own license: QuickJS-ng (MIT), plutovg (MI
 domain), miniz (MIT), minimp3/minimp4 (CC0), faad2 (GPL-2.0-or-later), QR-Code-generator (MIT), libcurl (curl
 license), OpenSSL, vitaGL (LGPL-3.0), Mozilla's CA bundle (MPL-2.0), the 8x8 bitmap font (public domain),
 GNU Unifont for the app's translated texts (SIL OFL 1.1 or GPL-2.0-or-later with the font exception) and VitaShell's package header template for dev builds' installs (GPL-3.0).
+The video player's memory handling follows the MIT-licensed
+[Vampire Survivors port](https://github.com/Federicoilgrandebardo/vampire-survivors-vita).
 </details>
 
 ---

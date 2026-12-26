@@ -1695,6 +1695,7 @@ JSContext *host_js_init(void) {
     JS_SetPropertyStr(ctx, native, "screenWidth", JS_NewInt32(ctx, g_cfg.win_w));
     JS_SetPropertyStr(ctx, native, "screenHeight", JS_NewInt32(ctx, g_cfg.win_h));
     net_register(ctx, native);
+    video_register(ctx, native);
     gl_register(ctx, native);
     canvas_register(ctx, native);
     fastpath_register(ctx, native);
