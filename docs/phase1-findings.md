@@ -3076,3 +3076,9 @@ The other three fixes for log322's black first battle frame:
 - The 9 s with the evolution: 32 fps, JS median 27.7 ms, GPU 20 ms (before it 58 fps, 14.3 and 17.4 ms; battles in
   the same log 43-54 fps). How much of that is the video and how much the game's evolution scene isn't measured.
 - The rest of the log (5 minutes, waves 11-12 with two retries): no errors, every speed-up fits, the 35 shader copies in 0.8 s.
+
+### The summary screen's "A" (runtime 1.5, game 1.12.3.3, 2026-12-26)
+- The owner's screenshot shows an Xbox "A" beside "Ability" (and "Stats", the next tab) where other hints are PlayStation buttons. It is the
+  game's: that hint is one fixed picture (`summary_profile_prompt_a.png`, with "z" for the keyboard).
+- js/dom.js reads exactly that file (118 bytes, compared whole) as the same key with a cross. If the game changes the picture it
+  shows as it is; `gamefix=0` too.

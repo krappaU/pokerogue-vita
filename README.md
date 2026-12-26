@@ -96,10 +96,10 @@ select it and press ✕.
 <a id="good-to-know"></a>
 <p align="center"><a href="#good-to-know"><img src="docs/readme/h-good-to-know.png" alt="Good to know" width="100%"></a></p>
 
-- **Speed:** battles run at about 25-40 fps, depending on the map and how far into a run you are. Late
-  double battles are the slowest. The 30 fps lock evens it out.
-- **Short pauses** of under a second remain in places: the enemy choosing moves in double battles, the
-  reward shop opening, saving after a wave.
+- **Speed:** battles run mostly at 40-60 fps, less in crowded moments; late double battles are the
+  slowest. The 30 fps lock evens it out.
+- **Short pauses** of under a second remain in places: the reward shop opening,
+  saving after a wave.
 - **Discord and Google sign-in don't work.** Use your PokeRogue username and password.
 - **Playing on another device at the same time** makes the server refuse this one's saves.
 - After hours in one session, memory fills up and short loading screens appear. Restarting the app

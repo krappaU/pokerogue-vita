@@ -512,8 +512,19 @@
 
   // Image decoding happens on a native worker thread (src/canvas2d.c); results are collected once
   // per frame. Falls back to decoding right here if the thread isn't available.
+  // The summary screen's gamepad hint is one fixed picture, an Xbox "A", where the game's other hints
+  // follow the controller: exactly that file (8x8) is read as the same key with a cross.
+  const PROMPT_A = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAgMAAAC5YVYYAAAACVBMVEUAAABgYGD4+Pj9V1UnAAAAAXRSTlMAQObYZgAAABtJREFUeF5j0FrCsHIlw7JMEFoKJrOWMIgGAABkEAfP+XhLRgAAAABJRU5ErkJggg==";
+  const PROMPT_CROSS = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAgMAAAC5YVYYAAAACVBMVEUAAABgYGD4+Pj9V1UnAAAAAXRSTlMAQObYZgAAAB1JREFUeNpj0FrCMGsmw7JMhpUrQSSQnbWEQTQAAGYZCBhxtKThAAAAAElFTkSuQmCC";
+  const PROMPT_A_SIZE = 118;
+  function vitaButtons(ab) {
+    if (ab.byteLength !== PROMPT_A_SIZE || !N.gamefix) return ab;
+    if (g.btoa(String.fromCharCode(...new Uint8Array(ab))) !== PROMPT_A) return ab;
+    return Uint8Array.from(g.atob(PROMPT_CROSS), (c) => c.charCodeAt(0)).buffer;
+  }
   const pendingDecodes = new Map();
   function decodeImage(ab) {
+    ab = vitaButtons(ab);
     const id = N.decodeImageAsync ? N.decodeImageAsync(ab) : 0;
     if (!id) return Promise.resolve().then(() => N.decodeImage(ab));
     return new Promise((resolve, reject) => pendingDecodes.set(id, { resolve, reject }));

@@ -1016,6 +1016,20 @@ async function run() {
     await within(5000, loaded, "image load");
     eq([img.naturalWidth, img.naturalHeight], [3, 2]);
   });
+  await check("image: the game's fixed \"A\" button hint is drawn as a cross", async () => {
+    const A = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAgMAAAC5YVYYAAAACVBMVEUAAABgYGD4+Pj9V1UnAAAAAXRSTlMAQObYZgAAABtJREFUeF5j0FrCsHIlw7JMEFoKJrOWMIgGAABkEAfP+XhLRgAAAABJRU5ErkJggg==";
+    const hint = new Image();
+    const loaded = new Promise((res, rej) => { hint.onload = res; hint.onerror = () => rej(new Error("image error")); });
+    hint.src = A;
+    await within(5000, loaded, "image load");
+    const c = document.createElement("canvas"), ctx = c.getContext("2d");
+    c.width = c.height = 8;
+    ctx.drawImage(hint, 0, 0);
+    const d = ctx.getImageData(0, 0, 8, 8).data;
+    let s = "";
+    for (let y = 0; y < 8; y++) { for (let x = 0; x < 8; x++) { const p = (y * 8 + x) * 4; s += !d[p + 3] ? " " : d[p] > 128 ? "." : "#"; } s += "|"; }
+    eq(s, N.gamefix ? " .....# |.#...#.#|..#.#..#|...#...#|..#.#..#|.#...#.#|#.....# | #####  |" : s);
+  });
   await check("canvas2d: fillRect, drawImage and getImageData", () => {
     const c = document.createElement("canvas");
     c.width = 8; c.height = 4;
