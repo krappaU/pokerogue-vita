@@ -3087,9 +3087,20 @@ The other three fixes for log322's black first battle frame:
 1.5 (67544f7), game unchanged, 6 minutes, waves 120-122 (plains, metropolis; two of them doubles), 5 in
 the party. The owner confirms the shiny colours. No JS or GL errors; the compatibility check says
 everything applies. The compiled code of 1.4.11 was used again (the rules hadn't changed), so this start
-compiled nothing. The owner's Pokemon include a fused one (`updateFusionPalette`), its colours not
-reported on.
+compiled nothing. The owner's Pokemon include a fused one: its colours were wrong (next entry).
 - **Speed:** reports from the start of the run on mostly 40-60 fps, JS p50 ~20 ms in battle.
 - **Pauses:** 5.0 s opening the starter screen and 4.8 s loading the run (the fused Pokemon's palette is in
   it), both under the loading screen; the 5 s watchdog line is the species list at the start, as in log369.
 - **Memory:** heap at most 147 MB, JS 70 MB after both biome changes. Too short to say more.
+
+### Fused Pokemon grey on the Vita (owner's screenshots, runtime 1.5 -> 1.5.1, 2026-12-26)
+- A shiny Gourgeist fused with a Greninja: right in a browser and on the desktop runtime (same run, same palette),
+  black and grey on the console. Since 1.4.9 the fusion colours arrive, but only the first of the 32.
+- vitaGL's `glUniform4iv` passes a count of 1 whatever it was given (its eleven siblings pass theirs).
+  `fusionSpriteColors` is the game's only `ivec4` array; the colours it replaces (`spriteColors`, floats) arrived, so
+  every texel matched and was blended with black.
+- The screenshot says so exactly: the first entry's colour (11,16,29) covers 1188 pixels in both pictures, and
+  the shader with 0 for the others gives 0, 13, 48, 84, 108 and 204, the greys measured.
+- `patches/vitagl-0006` passes the count. No test sees it: vitaGL's pixels can't be read back in Vita3K, and the
+  desktop's GL is right. Before 1.4.9 no fusion colour arrived at all, hence "kept the first one's colours".
+- **To check on the console:** the same Pokemon on the summary screen and in battle.
