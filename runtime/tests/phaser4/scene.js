@@ -683,6 +683,7 @@ async function run() {
       if (!vitagl && (r.diff || (!o.dark && r.lit < 200))) bad.push(k + ": " + r.diff + " pixels differ, " + r.lit + " lit");
     }
     // Its container is kept, and drawn anew when the text scrolls (each kept drawing compared with a new one).
+    fp.keep(0); // (the cases' containers, gone since, can hold every place these two could take)
     fp.keep(2);
     const a = make({}), s0 = st();
     for (let i = 0; i < 12; i++) quiet();
