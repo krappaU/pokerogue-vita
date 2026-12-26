@@ -1,0 +1,36 @@
+diff --git a/source/utils/gxm_utils.c b/source/utils/gxm_utils.c
+index 61803f3..2976afc 100644
+--- a/source/utils/gxm_utils.c
++++ b/source/utils/gxm_utils.c
+@@ -259,7 +259,7 @@ void vglSetUniformData(uint8_t *uniformBuffer, const SceGxmParameterType t, cons
+ 	if (offset != 0) {
+ 		switch (t) {
+ 			case SCE_GXM_PARAMETER_TYPE_F32:
+-				uniformBuffer += (componentCount < 3 ? 8 : 16) * offset;
++				uniformBuffer += (componentCount == 1 ? 4 : componentCount == 2 ? 8 : 16) * offset;
+ 				break;
+ 			case SCE_GXM_PARAMETER_TYPE_U32:
+ 			case SCE_GXM_PARAMETER_TYPE_S32:
+@@ -302,10 +302,11 @@ void vglSetUniformData(uint8_t *uniformBuffer, const SceGxmParameterType t, cons
+ 		} else {
+ 			switch (t) {
+ 			case SCE_GXM_PARAMETER_TYPE_F32:
+-				if (componentCount == 2 || componentCount == 4) {
++				// (float arrays are packed: float a[20] takes 20 words)
++				if (componentCount != 3) {
+ 					vgl_fast_memcpy(uniformBuffer, sourceData, componentCount * 4 * count);
+ 				} else {
+-					uint32_t align_size = componentCount == 1 ? 8 : 16;
++					uint32_t align_size = 16;
+ 					float *src = (float *)sourceData;
+ 					for (int i = 0; i < count; i++) {
+ 						vgl_fast_memcpy(uniformBuffer, src, componentCount * 4);
+@@ -367,7 +368,7 @@ void vglSetUniformData(uint8_t *uniformBuffer, const SceGxmParameterType t, cons
+ 		case SCE_GXM_PARAMETER_TYPE_F32:
+ 			{
+ 				// We support only S32 and F32 as input, so if we fall in slow path, input is surely S32
+-				decode_unif_component_simple(componentCount < 3 ? 2 : 4, int32_t, float)
++				decode_unif_component_simple(componentCount < 3 ? componentCount : 4, int32_t, float)
+ 			}
+ 			break;
+ 		case SCE_GXM_PARAMETER_TYPE_F16:

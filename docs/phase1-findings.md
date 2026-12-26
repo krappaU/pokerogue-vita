@@ -2992,3 +2992,21 @@ The other three fixes for log322's black first battle frame:
 - Checked in the live game, shortcuts on and off: 23 steps (rows, each text filter, two moves with an ability, nine
   dropdown choices): the same species, marks, icons, tints and order, and the same icons jumping. In that check
   the gamefix rules stay on; tests/smoke compares the list with the game's own code as published.
+
+### Shiny tiers 2 and 3 looked like the base Pokémon since Phaser 4 (owner's report, runtime 1.4.9, 2026-12-26)
+- Those tiers are the base picture recoloured by the sprite shader, from the array `baseVariantColors`. WebGL
+  lists an array as `name[0]`, Phaser 4 keeps a program's uniforms by the listed names, and PokeRogue sets
+  `baseVariantColors[0]`. vitaGL lists (and finds) only the bare name, so on the Vita the colours were dropped
+  without an error, from the game's move to Phaser 4 (1.1.7, 2026-12-12) on. The desktop's GL names them right:
+  no desktop test could see it.
+- The same for `variantColors`, `spriteColors` and `fusionSpriteColors` (fused Pokémon kept the first one's
+  colours) and in Phaser `uColorMatrix`, `uColorMatrixSelf`, `uColorMatrixTransfer` (colour filters),
+  `uLightPosition`, `uLightColor`, `uLightSpot` and `uMainResolution`.
+- js/webgl.js now lists arrays as `name[0]` (told from the shader's source: vitaGL's list doesn't say) and finds
+  them by it. tests/smoke checks names, sizes and values; in Vita3K that is the real vitaGL.
+- With the names right, tests/phaser4 crashed in Vita3K after a colour matrix filter: `uColorMatrix` is 20 single
+  floats, packed by Sony's compiler (the next value starts at word 20), but vitaGL writes them 8 bytes apart,
+  80 bytes past the end. Nobody had set such an array here before. `patches/vitagl-0005` packs them (the newest
+  vitaGL has the same fault); arrays of two, three and four floats were right.
+- **To check on the console:** shiny tiers 2 and 3 on the starter screen and in battle, a fused Pokémon, and the
+  GPU's time with them on screen (the palette loops run again: ~11 ms per full screen of sprite before).

@@ -21,7 +21,7 @@
     let src = String(source).replace(CG_RESERVED, "pkr_$1");
     const arrays = {};
     src = splitSamplerArrays(src, arrays);
-    if (shader) shader.pkrSamplerArrays = arrays;
+    if (shader) shader.pkrSamplerArrays = arrays, shader.pkrUniformArrays = uniformArrays(src);
     if (g.__shaderHook) src = g.__shaderHook(src); // set by a debug script (see bootstrap.js)
     // Phaser 4 (the game since 2026-12) names its shaders NAME__PARTS__FRAGMENT/VERTEX; PokeRogue's
     // own sprite shader has no such name (log279), so the running Phaser decides too. Its shaders get
@@ -331,8 +331,16 @@
       });
     return src;
   }
+  // The other uniform arrays a shader declares. WebGL names them "c[0]" (getActiveUniform) and finds
+  // them by that name; vitaGL says "c" and finds only that. Phaser 4 keeps uniforms by the reported name
+  // and PokeRogue sets `baseVariantColors[0]`: on the Vita those values went nowhere from the game's move
+  // to Phaser 4 (2026-12-12) to 1.4.8, so shiny tiers 2 and 3 and fusions had their base colours.
+  function uniformArrays(src) {
+    return [...src.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+(\w+)\s*\[/g)].map((m) => m[1]);
+  }
   const pendingMacros = [];
   rt.splitSamplerArrays = splitSamplerArrays; // tests/smoke
+  rt.nativeActiveUniform = (gl, p, i) => proto.getActiveUniform.native.call(gl, p, i).name; // tests/smoke: what the GL itself says
   const nativeAttach = proto.attachShader, nativeLink = proto.linkProgram;
   const nativeGetUniformLocation = proto.getUniformLocation, nativeGetActiveUniform = proto.getActiveUniform;
   const nativeUniform1i = proto.uniform1i, nativeUniform1iv = proto.uniform1iv;
@@ -344,12 +352,18 @@
     linkProgram(program) {
       const arrays = {};
       for (const sh of (program && program.pkrShaders) || []) Object.assign(arrays, sh.pkrSamplerArrays);
-      if (program) program.pkrSamplerArrays = arrays;
+      if (program) {
+        program.pkrSamplerArrays = arrays;
+        program.pkrUniformArrays = new Set((program.pkrShaders || []).flatMap((sh) => sh.pkrUniformArrays || []));
+      }
       return nativeLink.call(this, program);
     },
     getUniformLocation(program, name) {
       const arrays = program && program.pkrSamplerArrays, m = /^(\w+)(?:\[(\d+)\])?$/.exec(name);
-      if (!arrays || !m || !(m[1] in arrays)) return nativeGetUniformLocation.call(this, program, name);
+      if (!arrays || !m || !(m[1] in arrays)) {
+        const loc = nativeGetUniformLocation.call(this, program, name);
+        return loc || !m || m[2] !== "0" ? loc : nativeGetUniformLocation.call(this, program, m[1]);
+      }
       const locs = [];
       for (let i = m[2] ? +m[2] : 0; i < arrays[m[1]]; i++) locs.push(nativeGetUniformLocation.call(this, program, m[1] + "_pkr" + i));
       if (!locs.some((l) => l)) return null;
@@ -360,8 +374,9 @@
     getActiveUniform(program, index) {
       const info = nativeGetActiveUniform.call(this, program, index);
       const arrays = program && program.pkrSamplerArrays, m = info && /^(\w+)_pkr0$/.exec(info.name);
-      if (!m || !arrays || !(m[1] in arrays)) return info;
-      return { name: m[1] + "[0]", size: arrays[m[1]], type: info.type };
+      if (m && arrays && m[1] in arrays) return { name: m[1] + "[0]", size: arrays[m[1]], type: info.type };
+      if (info && program.pkrUniformArrays && program.pkrUniformArrays.has(info.name)) info.name += "[0]";
+      return info;
     },
     uniform1i(loc, v) {
       if (loc && loc.pkrSamplers) loc = loc.pkrSamplers[0];
@@ -373,6 +388,7 @@
       for (let i = 0; i < locs.length && i < v.length; i++) if (locs[i]) nativeUniform1i.call(this, locs[i], v[i]);
     },
   });
+  proto.getActiveUniform.native = nativeGetActiveUniform;
 
   // Framebuffer attachments as WebGL reports them: getFramebufferAttachmentParameter(...,
   // FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) gives the attached WebGLTexture or WebGLRenderbuffer, or null.

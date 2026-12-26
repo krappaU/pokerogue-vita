@@ -1371,6 +1371,50 @@ async function run() {
     if (fixed !== plain) return "corrected " + fixed + " | as written " + plain;
   });
 
+  await check("webgl: uniform arrays are named and found as \"c[0]\"", () => {
+    // PokeRogue's shiny and fusion colours: Phaser 4 keeps a program's uniforms by the names it lists, and
+    // the game sets `baseVariantColors[0]`. vitaGL (in Vita3K this is the real one) lists "baseVariantColors".
+    const c = document.createElement("canvas");
+    c.width = 960; c.height = 544;
+    const gl = c.getContext("webgl"), sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, "attribute vec2 pos; uniform mat4 view; void main() { gl_Position = view * vec4(pos, 0.0, 1.0); }"));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, "precision mediump float;\n#define COUNT 4\nuniform vec4 pal[COUNT]; uniform ivec4 ints[3]; uniform vec3 plain; uniform float one[20];\n" +
+      "void main() { vec4 o = vec4(plain, 1.0); for (int i = 0; i < COUNT; i++) { if (pal[i].a == 0.0) break; o.rgb += pal[i].rgb; }\n" +
+      "for (int i = 0; i < 3; i++) o.rgb += vec3(ints[i].rgb) / 255.0; o.b += one[0] + one[1] + one[19]; gl_FragColor = o; }"));
+    gl.bindAttribLocation(p, 0, "pos"); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return "link: " + gl.getProgramInfoLog(p);
+    const list = {}, native = [];
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+      const u = gl.getActiveUniform(p, i);
+      list[u.name] = u.size;
+      native.push(__rt.nativeActiveUniform(gl, p, i));
+    }
+    console.log("[test] note: the GL itself lists " + native.sort().join(", "));
+    eq(Object.keys(list).sort().join(), "ints[0],one[0],pal[0],plain,view", "names");
+    eq(list["pal[0]"] + "," + list["ints[0]"] + "," + list["one[0]"], "4,3,20", "sizes");
+    for (const n of ["pal[0]", "pal", "ints[0]", "plain", "view"]) if (!gl.getUniformLocation(p, n)) return n + " not found";
+    for (const n of ["nothing[0]", "nothing"]) if (gl.getUniformLocation(p, n)) return n + " found";
+    gl.useProgram(p);
+    gl.uniformMatrix4fv(gl.getUniformLocation(p, "view"), false, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
+    gl.uniform4fv(gl.getUniformLocation(p, "pal[0]"), new Float32Array([0.2, 0, 0, 1, 0.2, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1]));
+    gl.uniform4iv(gl.getUniformLocation(p, "ints[0]"), new Int32Array([0, 51, 0, 0, 0, 51, 0, 0, 0, 51, 0, 0]));
+    // (single floats: vitaGL wrote them 8 bytes apart, past the end of the program's values, and the app
+    // crashed at a later allocation; patches/vitagl-0005)
+    for (let i = 0; i < 50; i++) gl.uniform1fv(gl.getUniformLocation(p, "one[0]"), new Float32Array(20).map((_, k) => (k === 1 || k === 19 ? 0.1 : k === 0 ? 0.0 : 9)));
+    gl.uniform3f(gl.getUniformLocation(p, "plain"), 0, 0, 0.6);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.disable(gl.BLEND); gl.viewport(0, 0, 960, 544); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const px = new Uint8Array(4);
+    gl.readPixels(480, 272, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const e = gl.getError();
+    if (e) return "GL error 0x" + e.toString(16);
+    if (/SGX543/.test(String(gl.getParameter(gl.RENDERER)))) { console.log("[test] note: vitaGL: pixels not checked"); return; }
+    if (Math.abs(px[0] - 102) > 1 || Math.abs(px[1] - 153) > 1 || Math.abs(px[2] - 204) > 1) return "pixel " + px.join(",");
+  });
+
   // ------------------------------------------------------------ audio
   await check("audio: decodeAudioData decodes a WAV", async () => {
     const ctx = new AudioContext();
