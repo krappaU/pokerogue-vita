@@ -526,6 +526,62 @@ static const fix FIXES[] = {
      "try{return this.pkrFilterStarters()}finally{pkrH?pkrB.getVals=pkrG:delete pkrB.getVals}}"
      "pkrFilterStarters(){this.filteredStarterIds=@1.getAllStarters().filter(",
      NULL, "filteredStarterIds", 0, "battle-scene"},
+    // The Pokédex rebuilds its list of every species at each filter change: ~9 s on the Vita (log355, and 7 of
+    // them per opening: js/lazy_ui.js). It asked each filter's choice again for every species, collected
+    // the names of all moves and abilities of each one even with no name to look for ("---", which none is
+    // called), and found each biome's name by going through the biomes.
+    {"Pokedex filters read once per filtering",
+     "updateStarters=()=>{this.scrollCursor=0,this.filteredPokemonData=[],this.pokerusCursorObjs.forEach(",
+     "updateStarters=()=>{globalThis.__pkrKeepVals([[this.filterBar,`getVals`],[this.filterText,`getValue`]],()=>this.pkrUpdateStarters())};"
+     "pkrUpdateStarters=()=>{this.scrollCursor=0,this.filteredPokemonData=[],this.pokerusCursorObjs.forEach(",
+     NULL, "filteredPokemonData", 0, "battle-scene"},
+    // Each row scrolled destroyed and made the icons of all 81 species again (~0.5 s, log355).
+    {"Pokedex icons kept, not remade",
+     "this.icon&&(this.remove(this.icon),this.icon.destroy()),this.icon=@3.add.sprite(-2,2,@1.getIconAtlasKey(@2.formI"
+     "ndex,@2.shiny,@2.variant)),this.icon.setScale(.5),this.icon.setOrigin(0,0),this.icon.setFrame(@1.getIconId(@2.fe"
+     "male,@2.formIndex,@2.shiny,@2.variant)),this.checkIconId(@2.female,@2.formIndex,@2.shiny,@2.variant),this.add(th"
+     "is.icon),[this.hiddenAbilityIcon,this.favoriteIcon,this.classicWinIcon,this.candyUpgradeIcon,this.candyUpgradeOv"
+     "erlayIcon,this.eggMove1Icon,this.tmMove1Icon,this.eggMove2Icon,this.tmMove2Icon,this.passive1Icon,this.passive2I"
+     "con,this.passive1OverlayIcon,this.passive2OverlayIcon].forEach(",
+     "this.icon=globalThis.__pkrStarterIcon(this,@3,@1.getIconAtlasKey(@2.formIndex,@2.shiny,@2.variant),@1.getIconId("
+     "@2.female,@2.formIndex,@2.shiny,@2.variant),[this.hiddenAbilityIcon,this.favoriteIcon,this.classicWinIcon,this.c"
+     "andyUpgradeIcon,this.candyUpgradeOverlayIcon,this.eggMove1Icon,this.tmMove1Icon,this.eggMove2Icon,this.tmMove2Ic"
+     "on,this.passive1Icon,this.passive2Icon,this.passive1OverlayIcon,this.passive2OverlayIcon])?.clearTint()||(this.i"
+     "con&&(this.remove(this.icon),this.icon.destroy()),@3.add.sprite(-2,2,@1.getIconAtlasKey(@2.formIndex,@2.shiny,@2"
+     ".variant)).setScale(.5).setOrigin(0,0).setFrame(@1.getIconId(@2.female,@2.formIndex,@2.shiny,@2.variant))),this."
+     "checkIconId(@2.female,@2.formIndex,@2.shiny,@2.variant),this.add(this.icon),[this.hiddenAbilityIcon,this.favorit"
+     "eIcon,this.classicWinIcon,this.candyUpgradeIcon,this.candyUpgradeOverlayIcon,this.eggMove1Icon,this.tmMove1Icon,"
+     "this.eggMove2Icon,this.tmMove2Icon,this.passive1Icon,this.passive2Icon,this.passive1OverlayIcon,this.passive2Ove"
+     "rlayIcon].forEach(",
+     NULL, "eggMove1Icon", 0, "battle-scene"},
+    {"Pokedex move names only when looked for",
+     ",@1=@2.getLevelMoves().map(@3=>@4[@3[1]].name),@5=@6[@7]?.map(@3=>@4[@3].name)??[],@8=@2.getTms().map(@3=>@4[@3].name),"
+     "@9=this.filterText.getValue(1),@A=this.filterText.getValue(2),@B=@2.forms.some(@3=>this.hasFormLevelMove(@3,@9)),"
+     "@C=@2.forms.some(@3=>this.hasFormLevelMove(@3,@A)),",
+     ",@9=this.filterText.getValue(1),@A=this.filterText.getValue(2),pkrN=@9===`---`&&@A===`---`&&this.filterText.defaultText===`---`,"
+     "@1=pkrN?[]:@2.getLevelMoves().map(@3=>@4[@3[1]].name),@5=pkrN?[]:@6[@7]?.map(@3=>@4[@3].name)??[],"
+     "@8=pkrN?[]:@2.getTms().map(@3=>@4[@3].name),@B=!pkrN&&@2.forms.some(@3=>this.hasFormLevelMove(@3,@9)),"
+     "@C=!pkrN&&@2.forms.some(@3=>this.hasFormLevelMove(@3,@A)),",
+     NULL, "hasFormLevelMove", 0, "battle-scene"},
+    {"Pokedex ability names only when looked for",
+     "let @1=[@2.ability1,@2.ability2,@2.abilityHidden].map(@3=>@4[@3].name),@5=[@2.getPassiveAbility()];"
+     "for(let @6 of @2.forms)@5.push(@6.getPassiveAbility());let @7=this.filterText.getValue(3),@8=@2.forms.some(@B=>[@B.ability1,@B.ability2,@B.abilityHidden].map(@B=>@4[@B].name).includes(@7)),"
+     "@9=@1.includes(@7)||@8||@7===this.filterText.defaultText,@A=Object.values(@5).some(@B=>@4[@B].name===@7),"
+     "@C=this.filterText.getValue(4),@D=@2.forms.some(",
+     "let pkrA=this.filterText.getValue(3)===`---`&&this.filterText.getValue(4)===`---`&&this.filterText.defaultText===`---`,"
+     "@1=pkrA?[]:[@2.ability1,@2.ability2,@2.abilityHidden].map(@3=>@4[@3].name),@5=pkrA?[]:[@2.getPassiveAbility()],pkrF=pkrA?[]:@2.forms;"
+     "for(let @6 of pkrF)@5.push(@6.getPassiveAbility());let @7=this.filterText.getValue(3),@8=pkrF.some(@B=>[@B.ability1,@B.ability2,@B.abilityHidden].map(@B=>@4[@B].name).includes(@7)),"
+     "@9=@1.includes(@7)||@8||@7===this.filterText.defaultText,@A=Object.values(@5).some(@B=>@4[@B].name===@7),"
+     "@C=this.filterText.getValue(4),@D=pkrF.some(",
+     NULL, "getPassiveAbility", 0, "battle-scene"},
+    {"Pokedex biome names looked up",
+     "@1=new Map(Object.keys(@2).map((@3,@4)=>[@4,@3]));@1.set(35,`Uncatchable`);let @5=new Set([@6.speciesId,"
+     "...@7.getPrevolutionChain(@6.speciesId),...@7.getEvolutionChain(@6.speciesId)]),@8=new Set(@9[@A].map(@B=>@C(@2,@B.biome)));"
+     "for(let @D of @5)for(let @E of @9[@D])@8.add(@C(@2,@E.biome));",
+     "@1=globalThis.__pkrBiomeNames(@2);let @5=new Set([@6.speciesId,"
+     "...@7.getPrevolutionChain(@6.speciesId),...@7.getEvolutionChain(@6.speciesId)]),@8=new Set(@9[@A].map(@B=>globalThis.__pkrEnumKey(@2,@B.biome,@C)));"
+     "for(let @D of @5)for(let @E of @9[@D])@8.add(globalThis.__pkrEnumKey(@2,@E.biome,@C));",
+     NULL, "`Uncatchable`", 0, "battle-scene"},
 };
 #define NFIX (int)(sizeof FIXES / sizeof FIXES[0])
 

@@ -588,6 +588,54 @@ async function run() {
     if (!(f.asked < p.asked || f.asked <= 60)) return "hooks looked up " + f.asked + " times";
     if (f.active * 2 >= p.active || f.seeds * 2 >= p.seeds) return "not rewritten: " + [f.active, p.active, f.seeds, p.seeds];
   });
+  await check("gamefix: the Pokedex's list is the same with its filters read once and names collected only for a search", async () => {
+    const fixed = await import("./assets/dex-Pk7rTstM.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/dex-Pk7rTstM.js")).text();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
+    const run = (mod) => {
+      let asked = 0, names = 0;
+      const named = (n, what) => Array.from({ length: n }, (_, i) => ({ get name() { names++; return what + i; } }));
+      const moves = named(12, "move"), abilities = named(9, "ability");
+      const biomes = Object.fromEntries(Array.from({ length: 35 }, (_, i) => ["BIOME" + i, i]));
+      const caught = [0n, 1n, 2n, 3n, 7n, 11n, 19n, 31n];
+      const form = (i) => ({ ability1: i % 9, ability2: (i * 2) % 9, abilityHidden: (i * 5) % 9, getPassiveAbility: () => (i * 7) % 9, getLevelMoves: () => [[1, (i * 5) % 12]] });
+      const species = Array.from({ length: 60 }, (_, i) => ({ ...form(i), speciesId: i, name: "mon" + ((i * 7) % 60), generation: 1 + (i % 3), forms: i % 4 ? [] : [form(i + 1), form(i + 3)],
+        getFullUnlocksData: () => 31n, getLevelMoves: () => [[1, i % 12], [5, (i * 3) % 12]], getTms: () => [(i + 4) % 12], isOfType: (t) => t === i % 5 }));
+      const root = (i) => i - (i % 2);
+      const G = mod.make({
+        E: { getAllSpecies: () => species, getStarter: root, isStarter: (i) => root(i) === i, getPrevolutionChain: (i) => (i % 2 ? [i - 1] : []), getEvolutionChain: (i) => (i % 2 ? [] : [i + 1]) },
+        Fi: moves, Oi: abilities, wt: Object.fromEntries(species.filter((s) => s.speciesId % 6 === 0).map((s) => [s.speciesId, [(s.speciesId + 1) % 12, 3]])), pe: biomes,
+        Ee: (o, v) => { for (const [k, x] of Object.entries(o)) if (x === v) return k; throw Error("no biome " + v); },
+        mt: species.map((s) => (s.speciesId % 5 < 2 ? [] : [{ biome: s.speciesId % 35 }, { biome: 34 }])),
+        yl: { NON_SHINY: 1n, SHINY: 2n, DEFAULT_VARIANT: 4n, VARIANT_2: 8n, VARIANT_3: 16n }, wl: { ABILITY_HIDDEN: 4 }, O: {},
+        isPassiveAvailable: (i) => i % 3 === 0, isValueReductionAvailable: (i) => i % 4 === 0, isSameSpeciesEggAvailable: (i) => i % 5 === 0,
+      });
+      const h = new G.PokedexUiHandler(), all = (n) => Array.from({ length: n }, (_, i) => i);
+      const any = (...k) => k.map((val) => ({ val, state: 1 }));
+      const start = () => [[1, 2, 3], [1, 2, 3, 4, 5], all(36), ["SHINY3", "SHINY2", "SHINY", "NORMAL", "UNCAUGHT"], any("PASSIVE", "COST_REDUCTION"),
+        any("STARTER", "FAVORITE", "WIN", "HIDDEN_ABILITY", "SEEN_SPECIES", "ENCOUNTERED_SPECIES", "EGG", "POKERUS"), [{ val: 0, dir: -1 }]];
+      let vals = start(), texts;
+      class Bar { updateFilterLabels() {} getVals(i) { asked++; return vals[i]; } }
+      class Texts { defaultText = "---"; updateFilterLabels() {} getValue(i) { asked++; return texts[i]; } }
+      Object.assign(h, { filterBar: new Bar(), filterText: new Texts(), pokerusCursorObjs: [], pokerusSpecies: [4, 9], starterPreferences: { 7: { favorite: true } },
+        getCurrentDexProps: (i) => ({ female: !!(i % 2), formIndex: 0 }), isSeen: (s) => s.speciesId % 3 > 0, isEncountered: (s) => s.speciesId % 7 > 0, starterSelectScrollBar: { setTotalRows() {}, setScrollCursor() {} },
+        gameData: { getSpeciesStarterValue: (i) => (i * 3) % 10, dexData: species.map((s, i) => ({ caughtAttr: caught[i % 8], ivs: [i % 32, 5], caughtCount: i % 11, hatchedCount: i % 4 })),
+          starterData: species.map((s, i) => ({ passiveAttr: i % 3, eggMoves: i % 4, valueReduction: i % 3, classicWinCount: i % 2, abilityAttr: i % 8, candyCount: i % 9 })) } });
+      const out = [], counts = [], none = ["---", "---", "---", "---", "---"];
+      const go = () => { asked = names = 0; const r = h.updateStarters(); counts.push(asked, names); out.push(r === undefined, h.filteredIndices.join(), JSON.stringify(h.filteredPokemonData.map((d) => [d.species.speciesId, d.cost, d.props, d.eggMove1, d.eggMove2, d.tmMove1, d.tmMove2, d.passive1, d.passive2]))); };
+      texts = none; go();
+      for (const [i, t] of [[0, "mon7"], [1, "move3"], [2, "move7"], [3, "ability4"], [4, "ability2"], [1, "nothing"]]) { texts = none.slice(); texts[i] = t; go(); }
+      texts = ["---", "move3", "move4", "ability1", "ability2"]; go(); texts = none;
+      for (const [i, v] of [[0, [2]], [1, [3]], [2, [35]], [2, [4, 7]], [2, []], [3, ["SHINY2"]], [4, [{ val: "PASSIVE", state: 3 }, { val: "COST_REDUCTION", state: 1 }]], [6, [{ val: 1, dir: 1 }]], [6, [{ val: 4, dir: -1 }]]]) { vals = start(); vals[i] = v; go(); }
+      vals = start(); vals[1] = null; let threw = ""; try { h.updateStarters(); } catch (e) { threw = e.name; }
+      out.push(threw, Object.hasOwn(h.filterBar, "getVals"), Object.hasOwn(h.filterText, "getValue"));
+      return { out: out.join("|"), first: counts.slice(0, 2), scrolls: h.scrolls };
+    };
+    const f = run(fixed), p = run(plain);
+    eq(f.out, p.out, "lists");
+    eq(f.scrolls, p.scrolls, "scrolled");
+    if (f.first[0] > 12 || p.first[0] < 1000 || f.first[1] !== 0 || p.first[1] < 300) return "not rewritten: " + [f.first, p.first];
+  });
   await check("a move choice's kept answers: per arguments and options, copies of lists, none that drew random numbers", () => {
     let calls = 0;
     const rnd = { c: 1, s0: 0.5, s1: 0.25, s2: 0.125 }, battle = { battleSeedState: "a" };

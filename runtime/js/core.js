@@ -136,6 +136,33 @@
   Object.defineProperty(g, "__pkrZero128", { value: new Array(128).fill(0) });
   // The shiny colour arrays gamefix.c keeps, per variant colour cache entry.
   Object.defineProperty(g, "__pkrMemo", { value: new WeakMap() });
+  // While fn runs, each [object, method] answers a repeated question (by its one argument) from the first
+  // time (gamefix.c "Pokedex filters read once per filtering"). The answers are only read.
+  Object.defineProperty(g, "__pkrKeepVals", { value: (what, fn) => {
+    const undo = [];
+    try {
+      for (const [o, k] of what) {
+        const own = Object.hasOwn(o, k), real = o[k], kept = new Map();
+        o[k] = function (a) { let v = kept.get(a); if (v === undefined) kept.set(a, (v = real.call(this, a))); return v; };
+        undo.push(() => { if (own) o[k] = real; else delete o[k]; });
+      }
+      return fn();
+    } finally { for (const f of undo) f(); }
+  } });
+  // An enum's keys by value (the first with it, as enumValueToKey finds), and its keys by place with the
+  // Pokedex's extra one: made once per enum ("Pokedex biome names looked up").
+  const enumKeys = new WeakMap(), biomeNames = new WeakMap();
+  Object.defineProperty(g, "__pkrEnumKey", { value: (o, v, ask) => {
+    let m = enumKeys.get(o);
+    if (!m) { m = new Map(); for (const [k, x] of Object.entries(o)) if (!m.has(x)) m.set(x, k); enumKeys.set(o, m); }
+    const k = m.get(v);
+    return k === undefined ? ask(o, v) : k; // (unknown: the game's own error)
+  } });
+  Object.defineProperty(g, "__pkrBiomeNames", { value: (o) => {
+    let m = biomeNames.get(o);
+    if (!m) { m = new Map(Object.keys(o).map((k, i) => [i, k])); m.set(35, "Uncatchable"); biomeNames.set(o, m); }
+    return m;
+  } });
   // JSON.parse(text, reviver) for a reviver that can only change the values of keys in `names` or
   // ending in `suffix`, and returns every other value as it is (gamefix.c "system save parsed with
   // fewer calls"). The same walk as the standard's (each value's members first, in key order; a
@@ -393,7 +420,7 @@
     if (helper === undefined) {
       helper = null;
       const hs = scene.ui && scene.ui.handlers;
-      if (Array.isArray(hs)) for (const h of hs) if (h && Array.isArray(h.starterContainers) && h.starterContainers.includes(slot)) helper = h.iconAnimHandler || null;
+      if (Array.isArray(hs)) for (const h of hs) for (const l of h ? [h.starterContainers, h.pokemonContainers] : []) if (Array.isArray(l) && l.includes(slot)) helper = h.iconAnimHandler || null;
       iconOwners.set(slot, helper);
     }
     // out of the slot, unless only the badges the game brings to the top next follow it (then

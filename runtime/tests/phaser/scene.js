@@ -598,6 +598,41 @@ async function run() {
     }
     report("lazy_ui: deferred handlers built on use, destroyed unbuilt without their destroy()", !detail, detail);
   }
+  // js/lazy_ui.js: the filters reset as a page opens rebuild its list once, by the page's own call.
+  {
+    const sc = game.scene.getScene("test");
+    let detail = rt.lazyUiStats ? "" : "not installed";
+    if (!detail) {
+      const mk = (hook, rebuild) => {
+        const ui = sc.add.container(0, 0), log = [];
+        class PokedexUiHandler {
+          updateStarters = () => { log.push("list " + this.bar + this.text); };
+          setup() { const cb = this.updateStarters, me = this; this.filterBar = { dropDowns: [0, 1, 2].map((i) => ({ onChange: cb, reset() { me.bar = i; this.onChange(); } })) };
+            this.filterText = { onChange: cb, reset(i) { me.text = i; this.onChange(); } }; }
+          resetFilters() { for (const d of this.filterBar.dropDowns) d.reset(); for (let i = 0; i < 5; i++) this.filterText.reset(i); }
+          show(bad) { this.bar = this.text = "-"; this.resetFilters(); if (bad) throw new Error("bad"); if (rebuild) this.updateStarters(); log.push("shown"); return true; }
+          destroy() {}
+        }
+        const h = new PokedexUiHandler();
+        ui.handlers = [h];
+        if (hook) ui.setName("ui-test");
+        const own = h.updateStarters;
+        h.setup();
+        const r = h.show();
+        h.filterText.reset(9); h.filterBar.dropDowns[0].reset(); // a filter changed on the page
+        h.resetFilters();
+        try { h.show(true); } catch (e) { log.push(e.message); }
+        log.push(r, h.updateStarters === own);
+        ui.destroy();
+        return log.join(";");
+      };
+      const want = "list 24;shown;list 29;list 09;list 24;";
+      const got = mk(true, true), last = mk(true, false), ref = mk(false, true);
+      detail = got !== want + "list 24;bad;true;true" ? "got " + got : last !== "shown;list 24;list 29;list 09;list 24;list 24;bad;true;true" ? "without its own call " + last
+        : !ref.endsWith("true;true") || ref.split("list").length < 20 ? "reference " + ref : "";
+    }
+    report("lazy_ui: filters reset as a page opens rebuild its list once", !detail, detail);
+  }
   // js/fastpath.js trimmed quads: images drawn without the transparent part of their quads (in a
   // container: src/fastpath.c; alone: batchFast) give the same frame as the whole quads. Whole
   // scales: where a pixel centre falls exactly on a texel edge (scale 1.25: every 5 pixels), either

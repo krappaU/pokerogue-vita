@@ -2965,3 +2965,30 @@ The other three fixes for log322's black first battle frame:
   random power, which isn't kept).
 - Tried and left out: number holders without a class field (245 -> 183 ns each, nothing measurable in a choice).
 - Off: `__rt.aiMemo = false`, `__rt.battleHooks = false`, or `gamefix=0`.
+
+### 1.4.6 on the console (log355, 2026-12-26)
+- 10.5 minutes, waves 116-120 (two double battles), a retry and the Pokédex. Every speed-up fits the game's
+  version; no errors but the game's own warnings; JS heap after collections 58 -> 63 MB, GPU textures 54-79 MB.
+- In battle mostly 44-60 fps (median JS 16.2 ms a frame), GPU 11-16 ms. The enemy's move choice (480-494 ms frames
+  in log351) is no longer among the slow frames. Longest in battle: the reward screen, 0.51-0.59 s.
+- **Opening the Pokédex: one frame of 64.2 s.** Cause below. Then 0.44-0.64 s per row scrolled.
+- A battle retry: 3.5 s, 2.0 of it a fused Pokémon's palette (quantizer, as before).
+
+### The Pokédex's 64 seconds (runtime 1.4.7, game 1.12.3.3, desktop, 2026-12-26)
+- The page resets its filters as it opens and each reset rebuilds the list of all 1084 species. `js/lazy_ui.js`
+  ran the dropdowns' callbacks once, but not those of the five text filters (name, two moves, two abilities), and
+  the page rebuilds once more itself: 7 rebuilds. Now 1 (the starter screen's: 2 -> 1).
+- Each rebuild (`src/gamefix.c`, "Pokedex ..."): the filters' choices are read once instead of for every species; the
+  names of all moves and abilities are collected only when a text filter is set (no move or ability is called
+  "---" in the 19 languages that have both files); biome names are looked up instead of searched for. 300 -> 58 ms.
+- Icons are kept while scrolling, as the starter screen's are (`__pkrStarterIcon`): 18-27 -> 6.7 ms a row.
+- | desktop | 1.4.6 | 1.4.7 |
+  |---|---|---|
+  | first opening (page built) | 2333 ms | 255 ms |
+  | later openings | 2081 ms | 62 ms |
+  | a filter changed | 295-307 ms | 58 ms |
+
+  Not measured on the console yet.
+- Checked in the live game, shortcuts on and off: 23 steps (rows, each text filter, two moves with an ability, nine
+  dropdown choices): the same species, marks, icons, tints and order, and the same icons jumping. In that check
+  the gamefix rules stay on; tests/smoke compares the list with the game's own code as published.

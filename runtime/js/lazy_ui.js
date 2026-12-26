@@ -35,14 +35,18 @@
   if (rtc) rtc.expect(WHAT, "the UI's setup wasn't recognised (js/lazy_ui.js)");
   let deferredCount = 0, builtCount = 0, heldBack = 0;
 
-  // Patches the class's resetFilters (once): dropdown change callbacks during it run once, at the end.
+  // Patches the class's resetFilters (once): the filters' change callbacks during it (one per dropdown, and
+  // per text of the Pokedex: 6 rebuilds of the whole list, ~9 s each on the Vita, log355) run once, at
+  // the end. show() rebuilds the list itself right after it: then not even that one.
   function coalesceFilterResets(proto) {
     if (!proto || proto._pkrCoalesced || typeof proto.resetFilters !== "function") return;
     proto._pkrCoalesced = true;
-    const orig = proto.resetFilters;
+    const orig = proto.resetFilters, show = proto.show;
+    let showing = null; // the handler in show(), and the callback held for its own rebuild
     proto.resetFilters = function () {
-      const dds = this.filterBar && Array.isArray(this.filterBar.dropDowns) ? this.filterBar.dropDowns : null;
+      const dds = this.filterBar && Array.isArray(this.filterBar.dropDowns) ? this.filterBar.dropDowns.slice() : null;
       if (!dds || g.__rt.coalesceFilters === false) return orig.apply(this, arguments);
+      if (this.filterText && typeof this.filterText.onChange === "function") dds.push(this.filterText);
       const saved = dds.map((d) => d.onChange);
       let last = null;
       dds.forEach((d, i) => {
@@ -51,8 +55,21 @@
       });
       let r;
       try { r = orig.apply(this, arguments); } finally { dds.forEach((d, i) => { d.onChange = saved[i]; }); }
-      if (last) { heldBack--; last[0].apply(last[1], last[2]); }
+      if (last && showing && showing.h === this) showing.last = last;
+      else if (last) { heldBack--; last[0].apply(last[1], last[2]); }
       return r;
+    };
+    if (typeof show !== "function") return;
+    proto.show = function () {
+      if (showing || g.__rt.coalesceFilters === false || typeof this.updateStarters !== "function") return show.apply(this, arguments);
+      const own = Object.hasOwn(this, "updateStarters"), real = this.updateStarters, me = (showing = { h: this, last: null });
+      const restore = () => { if (own) this.updateStarters = real; else delete this.updateStarters; };
+      this.updateStarters = function () { me.last = null; return real.apply(this, arguments); };
+      try { return show.apply(this, arguments); } finally {
+        showing = null;
+        restore();
+        if (me.last) { heldBack--; me.last[0].apply(me.last[1], me.last[2]); }
+      }
     };
   }
 
