@@ -3082,3 +3082,14 @@ The other three fixes for log322's black first battle frame:
   game's: that hint is one fixed picture (`summary_profile_prompt_a.png`, with "z" for the keyboard).
 - js/dom.js reads exactly that file (118 bytes, compared whole) as the same key with a cross. If the game changes the picture it
   shows as it is; `gamefix=0` too.
+
+### 1.5 on the console (log372, 2026-12-26)
+1.5 (67544f7), game unchanged, 6 minutes, waves 120-122 (plains, metropolis; two of them doubles), 5 in
+the party. The owner confirms the shiny colours. No JS or GL errors; the compatibility check says
+everything applies. The compiled code of 1.4.11 was used again (the rules hadn't changed), so this start
+compiled nothing. The owner's Pokemon include a fused one (`updateFusionPalette`), its colours not
+reported on.
+- **Speed:** reports from the start of the run on mostly 40-60 fps, JS p50 ~20 ms in battle.
+- **Pauses:** 5.0 s opening the starter screen and 4.8 s loading the run (the fused Pokemon's palette is in
+  it), both under the loading screen; the 5 s watchdog line is the species list at the start, as in log369.
+- **Memory:** heap at most 147 MB, JS 70 MB after both biome changes. Too short to say more.
