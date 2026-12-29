@@ -3129,3 +3129,15 @@ console yet.
   made again at the closing. They now wait undrawn and off the update list.
 - The CI run of 1.5.1 first failed on the download of Vita3K (HTTP error, before any test); it passed
   when run again. `get_vita3k.sh` now retries.
+
+### The offline game and the speed-ups; 1.5.2 on the console (log376-378, 2026-12-29)
+
+- The offline game (release-6fa8382) said two speed-ups didn't fit it (1.5.2). Neither is a change of the
+  game's behaviour: that build keeps the game's `console.log` lines, which pokerogue.net's drops, and has
+  its save encryption flag on. "party slots kept (icons)" compares a hash of `addPokemonIcon`: the offline
+  build's (one log line more) is now accepted too, so its party screen keeps its slots. "saves written with
+  fewer calls (session)" had the flag and the line after it in its text; it does nothing offline (no
+  upload to reuse the text for), so there only the warning was wrong. 1.5.3: every rule applies to both.
+- The extended test plays the offline game and fails on a rule that doesn't apply: run it before releases.
+- The shop on the console (log376, 1.5.2): choosing the rewards 136-152 ms in the slow frames that have it,
+  and building the screen isn't in any; before, both in one frame of 0.39-0.66 s.

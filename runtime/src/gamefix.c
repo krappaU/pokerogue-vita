@@ -206,6 +206,7 @@ typedef struct {
                         // chunk is compiled without it, the log says so (the game changed that code)
     const char *guard_to; // with guard: the code from the match to this text must be the code the rule was
     uint32_t guard;       // written for (guard_hash), though the rule doesn't rewrite it
+    uint32_t guard_alt;   // the same code in the offline game's build, which keeps console.log (0: none)
     bool old;             // for the Phaser 3 game: its marker missing from the chunk is no news
 } fix;
 
@@ -360,8 +361,8 @@ static const fix FIXES[] = {
      "globalThis.__pkrSaveJSON(@1,(@2,@3)=>typeof @3==`bigint`?@3<=0x80000000?Number(@3):@3.toString():@3)",
      NULL, "==`bigint`?", 2, "battle-scene"},
     {"saves written with fewer calls (session)",
-     "localStorage.setItem(@1(@2.sessionSlotId),@3(JSON.stringify(@4),!1)),`${@2.sessionSlotId}`",
-     "localStorage.setItem(@1(@2.sessionSlotId),@3(globalThis.__pkrSaveJSON(@4),!1)),`${@2.sessionSlotId}`",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(JSON.stringify(@4),",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(globalThis.__pkrSaveJSON(@4),",
      NULL, "JSON.stringify(", 0, "battle-scene"},
     // (the first of these must come before "party names": its guard covers the code that one changes)
     {"party slots kept",
@@ -376,7 +377,7 @@ static const fix FIXES[] = {
     {"party slots kept (icons)",
      "addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
      "__pkrIconCode(){}addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
-     NULL, "addPokemonIcon(", 0, "battle-scene", "setSeed(", 0x7f55e2f4},
+     NULL, "addPokemonIcon(", 0, "battle-scene", "setSeed(", 0x7f55e2f4, .guard_alt = 0xf5f3b838},
     {"party names measured with their own text",
      "@1=addTextObject(0,0,@2,@3.PARTY);for(@4=@1.displayWidth;@4>@5;)@2=`${@2.slice(0,@2.endsWith(`.`)?-2:-1).trimEnd()}.`,"
      "@1.setText(@2),@4=@1.displayWidth;@1.destroy(),this.slotName=addTextObject(0,0,@2,@3.PARTY),",
@@ -861,7 +862,7 @@ char *gamefix_source(const char *url, const char *bc_path, const char *src, size
             }
             if (x->guard_to) {
                 uint32_t h = guard_hash(s, e, x->guard_to);
-                if (h != x->guard) {
+                if (h != x->guard && (!x->guard_alt || h != x->guard_alt)) {
                     host_log("[gamefix] \"%s\": the code it relies on is 0x%08x here, not 0x%08x", x->name, h, x->guard);
                     continue;
                 }
