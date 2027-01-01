@@ -3141,3 +3141,15 @@ console yet.
 - The extended test plays the offline game and fails on a rule that doesn't apply: run it before releases.
 - The shop on the console (log376, 1.5.2): choosing the rewards 136-152 ms in the slow frames that have it,
   and building the screen isn't in any; before, both in one frame of 0.39-0.66 s.
+
+### 1.5.3 on the console: the Memory Mushroom's move list freezes at each press (log382, 2027-01-01)
+
+- Waves 134-145, 18 minutes, every rule applied, no JS errors. Battles p50 ~18 ms, as 1.5.2 (log377).
+- Wave 137: for ~2.5 minutes, steps of 370-420 ms (22-50 fps over the reports, p50 14 ms in between), with
+  ~700 of the game's "Invalid form large for species 658" warnings. That is the party screen's list of
+  moves to remember: `updateOptionsWindow` calls `getLearnableLevelMoves()` for every option shown and
+  the cursor twice more, and each call builds, sorts and filters the whole learnset (and, for a fusion,
+  both, with that warning for the earlier species' forms). Read from the game's code and the log's
+  pattern (lists of 9 options, bursts of 9 warnings); the sampler was off. Not fixed yet.
+- "On-Demand BGM Loading" off from wave 136: no change, as expected from the code (see 1.12.3.1 above).
+  The graveyard's music (setting on) and the abyss's (off) were both fetched after arriving there.
