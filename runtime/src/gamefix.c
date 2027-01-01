@@ -106,6 +106,14 @@
 // between, so within that one call js/core.js __pkrShop keeps each answer (a copy is given out), and the
 // answers about abilities, stats and speed order as in an enemy's move choice (below).
 //
+// moves to remember worked out once: the Memory Mushroom's list in the party screen asks for the whole
+// list of moves (both learnsets of a fusion, sorted and filtered) for each of its ~9 lines and again for
+// the cursor: a fifth of a press (0.4 s on the Vita, log382). js/core.js __pkrRemember keeps it.
+//
+// option lines kept: most of that press: a list that scrolls by one destroys its ~9 lines (a BBCodeText
+// and often a level number each) and makes, measures and draws all of them again. js/core.js __pkrRow
+// gives the same text back for a line that is still there. The item lists go through it too.
+//
 // reward shop opened over several frames: choosing the rewards and building the screen (its 5 rewards
 // and 12 items for sale, ~2 texts and 3 objects each) ran in one frame: 0.4-0.6 s on the Vita. The
 // screen is now built in the next frame, and the items for sale, invisible for the first second, one per
@@ -389,6 +397,41 @@ static const fix FIXES[] = {
      "globalThis.__pkrShop(@2,()=>{this.isCopy||@1(@2,this.getPoolType(),this.rerollCount)},!1);let @3=this.getModifierCount();"
      "globalThis.__pkrShop(@2,()=>{this.typeOptions=this.getModifierTypeOptions(@3)},!0);",
      NULL, "this.getModifierTypeOptions(", 0, "battle-scene"},
+    {"moves to remember worked out once (list)",
+     "updateOptionsWithRememberMoveModifierMode(@1){let @2=@1.getLearnableLevelMoves();",
+     "updateOptionsWithRememberMoveModifierMode(@1){globalThis.__pkrRememberOpen(this,@1);let @2=@1.getLearnableLevelMoves();",
+     NULL, "updateOptionsWithRememberMoveModifierMode(", 0, "loading-scene"},
+    {"moves to remember worked out once",
+     "getLearnableLevelMoves(){let @1=this.getLevelMoves({startingLevel:1,",
+     "getLearnableLevelMoves(){return globalThis.__pkrRemember(this,()=>this.__pkrLearnableMoves())}"
+     "__pkrLearnableMoves(){let @1=this.getLevelMoves({startingLevel:1,",
+     NULL, "getLearnableLevelMoves(){", 0, "loading-scene"},
+    {"option lines kept (rebuild)",
+     "this.options.splice(0,this.options.length),this.optionsContainer.removeAll(!0),this.eraseOptionsCursor()),",
+     "this.options.splice(0,this.options.length),globalThis.__pkrRowsKeep(this),this.optionsContainer.removeAll(!0),this.eraseOptionsCursor()),",
+     NULL, "getLearnableMoveSourceIconFrame(", 0, "loading-scene"},
+    {"option lines kept",
+     "let @1=-6-16*@2,@3=addBBCodeTextObject(0,@1-16,@4,@5.WINDOW,{maxLines:1}),@6=null;"
+     "if(@7>-1){if(@7===@8.LEVEL||@7===@8.FUSION_LEVEL)"
+     "@6=addTextObject(0,@1-8,`${@9}`,@5.WINDOW).setOrigin(1,.5),"
+     "this.optionsContainer.add(@6);else{let @A=getLearnableMoveSourceIconFrame(@7,@9);@6=@B.add.sprite(0,@1-8,`items`,@A).setOrigin(0,.5).setScale(.5),this.optionsContainer.add(@6)}this.optionPrefixes.push(@6)}else this.optionPrefixes.push(null);"
+     "@7%2==1&&(@3.setColor(`#40c8f8`),@3.setShadowColor(`#006090`)),@3.setOrigin(0);"
+     "let @C=this.getItemModifiers(@A)[@D];"
+     "if(this.isItemManageMode()&&this.transferQuantitiesMax[@D]>1&&!this.transferMode&&@C!==void 0&&@C.type.name===@4){let @A=` (${this.transferQuantities[@D]})`;this.transferQuantitiesMax[@D]===@C.getMaxHeldItemCount(void 0)&&(@A=`[color=${getTextColor(@5.SUMMARY_RED)}]${@A}[/color]`),@3.setText(@4+@A)}"
+     "@3.setText(`[shadow]${@3.text}[/shadow]`),"
+     "@E.push(@3);",
+     "let @1=-6-16*@2,@3,@6=null;"
+     "if(@7>-1){if(@7===@8.LEVEL||@7===@8.FUSION_LEVEL)"
+     "@6=globalThis.__pkrRow(@1-8,()=>addTextObject(0,@1-8,`${@9}`,@5.WINDOW).setOrigin(1,.5),`level`,@9),"
+     "this.optionsContainer.add(@6);else{let @A=getLearnableMoveSourceIconFrame(@7,@9);@6=@B.add.sprite(0,@1-8,`items`,@A).setOrigin(0,.5).setScale(.5),this.optionsContainer.add(@6)}this.optionPrefixes.push(@6)}else this.optionPrefixes.push(null);"
+     "let @C=this.getItemModifiers(@A)[@D];"
+     "@3=globalThis.__pkrRow(@1-16,()=>{let @3=addBBCodeTextObject(0,@1-16,@4,@5.WINDOW,{maxLines:1});"
+     "@7%2==1&&(@3.setColor(`#40c8f8`),@3.setShadowColor(`#006090`)),@3.setOrigin(0);"
+     "if(this.isItemManageMode()&&this.transferQuantitiesMax[@D]>1&&!this.transferMode&&@C!==void 0&&@C.type.name===@4){let @A=` (${this.transferQuantities[@D]})`;this.transferQuantitiesMax[@D]===@C.getMaxHeldItemCount(void 0)&&(@A=`[color=${getTextColor(@5.SUMMARY_RED)}]${@A}[/color]`),@3.setText(@4+@A)}"
+     "return @3.setText(`[shadow]${@3.text}[/shadow]`),@3},"
+     "@4,@7%2==1,this.isItemManageMode()&&this.transferQuantitiesMax[@D]>1&&!this.transferMode&&@C!==void 0&&@C.type.name===@4&&this.transferQuantities[@D]+`/`+(this.transferQuantitiesMax[@D]===@C.getMaxHeldItemCount(void 0))),"
+     "@E.push(@3);",
+     NULL, "getLearnableMoveSourceIconFrame(", 0, "loading-scene"},
     {"reward shop opened over several frames (screen)",
      "default:return this.selectShopModifierOption(@1,@2,modifierSelectCallback)}};this.resetModifierSelect(modifierSelectCallback)}"
      "selectRewardModifierOption(@1,@2){if(this.typeOptions.length===0)return @3.ui.clearText(),",

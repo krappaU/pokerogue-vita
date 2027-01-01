@@ -858,6 +858,58 @@ async function run() {
     try { N.saveJSON({ toJSON() { throw new Error("mine"); } }); } catch (e) { threw = e.message; }
     eq(threw, "mine", "an exception");
   });
+  await check("gamefix: a scrolling move list keeps its lines and its moves, same list", async () => {
+    const fixed = await import("./assets/options-Pk7rTstN.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/options-Pk7rTstN.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeOptions };")();
+    const run = (mod) => {
+      const n = { lists: 0, texts: 0, live: 0 };
+      class Obj {
+        constructor(type, x, y, text) { Object.assign(this, { type, x, y, _text: text, scene: {}, style: { color: "", shadowColor: "" }, originX: 0, originY: 0, scaleX: 1, scaleY: 1, width: 0 }); n.live++; }
+        get text() { return this._text; }
+        get displayWidth() { return this.type === "text" ? this._text.replace(/\[.*?\]/g, "").length * 6 : this.width; }
+        setOrigin(x, y = x) { this.originX = x; this.originY = y; return this; }
+        setScale(s) { this.scaleX = this.scaleY = s; return this; }
+        setPosition(x, y) { this.x = x; this.y = y; return this; }
+        setColor(c) { this.style.color = c; return this; }
+        setShadowColor(c) { this.style.shadowColor = c; return this; }
+        setText(s) { this._text = s; return this; }
+        removeFromDisplayList() { return this; }
+        destroy() { if (this.scene) { n.live--; this.scene = undefined; } }
+      }
+      const box = { list: [], add(o) { this.list.push(o); }, remove(o) { this.list.splice(this.list.indexOf(o), 1); }, removeAll() { this.list.splice(0).forEach((o) => o.destroy()); } };
+      const mk = (x, y, s) => { n.texts++; return new Obj("text", x, y, s); };
+      const zs = { LEVEL: 0, FUSION_LEVEL: 1, TM: 2, FUSION_TM: 3, EGG: 4 }, party = [];
+      const v = { getPlayerParty: () => party, gameMode: { isDaily: false }, add: { sprite: (x, y, k, f) => new Obj("sprite", x, y, f), image: () => new Obj("cursor", 0, 0, "") } };
+      const moves = new Proxy({}, { get: (o, k) => ({ name: "Move " + k, type: k % 3 }) });
+      const { Pokemon, Screen } = mod.makeOptions(v, { REMEMBER_MOVE_MODIFIER: 7, MODIFIER_TRANSFER: 8, DISCARD: 14 }, zs, moves, ["A", "B", "C"], {}, () => new Obj("window", 0, 0, ""), mk, mk,
+        (s, c) => s + "/" + c, () => "red", class { constructor(x) { this.value = x; } }, () => {}, (s) => s & ~1, { t: (k) => k }, (s) => s, { "-1": "cancel" });
+      for (const id of [1, 2]) party.push(Object.assign(new Pokemon(), { level: 50, species: { speciesId: id }, getFormKey: () => "", fusionSpecies: null, metBiome: -1, usedTMs: [90, 91], moveset: [{ moveId: 3 }], isFainted: () => false,
+        getUnlockedEggMoves: () => [80, 81], getLevelMoves() { n.lists++; return Array.from({ length: 14 }, (x, i) => [i >> 1, i * id, i % 2]); } }));
+      const items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ type: { name: "Item " + (i >> 1) }, getMaxHeldItemCount: () => 5 }));
+      const s = Object.assign(new Screen(), { active: true, optionsMode: true, partyUiMode: 7, cursor: 0, options: [], optionsCursor: 0, optionsScrollCursor: 0, optionsContainer: box, optionPrefixes: [], transferQuantities: [1, 2, 3, 4, 5, 1, 1, 1, 1, 1, 1, 1],
+        transferQuantitiesMax: [1, 2, 3, 4, 5, 1, 1, 1, 1, 1, 1, 1], getItemModifiers: () => (s.partyUiMode === 7 ? [] : items), isItemManageMode: () => s.partyUiMode !== 7, localizedOptions: [-1], getFormChangeItemsModifiers: () => null, moveInfoOverlay: { show(m) { this.now = m.name; }, clear() { this.now = ""; } } });
+      const seen = [], look = () => seen.push(JSON.stringify([s.options, s.optionsCursor, s.moveInfoOverlay.now, s.optionPrefixes.map((p) => box.list.indexOf(p)),
+        box.list.map((o) => [o.type, o.x, o.y, o.text, o.style, o.originX, o.scaleX, o.width, !!o.scene])]));
+      const walk = (by) => { for (let i = 0; i < 20; i++) { by(1); look(); } for (let i = 0; i < 24; i++) { by(0); look(); } };
+      const open = (mode, c) => { s.partyUiMode = mode; s.cursor = c; s.optionsScrollCursor = s.optionsCursor = 0; s.updateOptions(); look(); };
+      open(7, 0); walk((d) => s.processRememberMoveModeUpDownInput(d));
+      const lists = n.lists;
+      party[0].moveset.push({ moveId: 5 }); open(7, 0); // a move learned: gone from the list
+      open(7, 1); walk((d) => s.processRememberMoveModeUpDownInput(d));
+      open(8, 1); walk((d) => s.moveOptionCursor(d));
+      s.transferQuantities[1] = 1; s.updateOptions(); look(); // a count changed: that line is new
+      return { seen, lists, n, left: () => n.live - box.list.length };
+    };
+    const f = run(fixed), p = run(plain);
+    await sleep(0); // the lines not used again are destroyed
+    eq(f.seen.length, p.seen.length, "steps");
+    for (let i = 0; i < p.seen.length; i++) eq(f.seen[i], p.seen[i], "step " + i);
+    eq(f.lists, 1, "the move list worked out once");
+    eq(p.lists > 100, true, "the game's own lists");
+    eq(f.n.texts < p.n.texts / 3, true, "texts made: " + f.n.texts + " of " + p.n.texts);
+    eq(f.left(), 0, "lines left behind");
+  });
   await check("gamefix: the shop's TM lists are worked out once per opening, same offers", async () => {
     const fixed = await import("./assets/shop-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/shop-Pk7rTstG.js")).text();

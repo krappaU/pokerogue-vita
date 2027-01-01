@@ -542,6 +542,70 @@
       return m[k].slice();
     } });
   }
+  // The list of moves a Pokemon can remember (gamefix.c "moves to remember worked out once"): while the
+  // party screen shows it, kept for that Pokemon until something it is made of changes. (Egg moves
+  // unlocked and challenges are part of it too, but can't change while that list is open.)
+  // Switch: __rt.keepRememberMoves = false.
+  {
+    let open = null; // { screen, mode, pokemon, key, moves }
+    const stats = { made: 0, kept: 0 };
+    Object.defineProperty(g, "__pkrRememberStats", { value: () => Object.assign({}, stats) });
+    const keyOf = (p) => [p.level, p.species && p.species.speciesId, p.getFormKey(), p.fusionSpecies && p.fusionSpecies.speciesId,
+      p.fusionSpecies && p.getFusionFormKey(), p.metBiome, p.metSpecies, p.usedTMs.join(), p.moveset.map((m) => m.moveId).join()].join("\u0001");
+    Object.defineProperty(g, "__pkrRememberOpen", { value: (screen, pokemon) => {
+      if (rt.keepRememberMoves === false) open = null;
+      else if (!open || open.screen !== screen || open.pokemon !== pokemon) open = { screen, mode: screen.partyUiMode, pokemon, key: "", moves: null };
+    } });
+    Object.defineProperty(g, "__pkrRemember", { value: (pokemon, make) => {
+      if (!open) return make();
+      const { screen } = open;
+      if (!screen.active || !screen.optionsMode || screen.partyUiMode !== open.mode) { open = null; return make(); }
+      if (open.pokemon !== pokemon) return make();
+      const key = keyOf(pokemon);
+      if (open.moves && open.key === key) stats.kept++;
+      else { stats.made++; open.moves = make(); open.key = key; }
+      return open.moves.slice();
+    } });
+  }
+  // The party screen's option lines kept over a rebuild (gamefix.c "option lines kept"): when a list
+  // scrolls, the game destroys its lines and makes all of them again, though most only move. __pkrRowsKeep
+  // takes the texts out of the list before that, and __pkrRow gives one back for a line of the same key
+  // (all its text and colours come from) at its new place, if nothing else changed it. Those not asked
+  // for are destroyed when the running code ends. Switch: __rt.keepOptionRows = false.
+  {
+    const made = new WeakMap(); // text -> { key, look }
+    let kept = null; // key -> texts
+    const stats = { made: 0, kept: 0, dropped: 0 };
+    Object.defineProperty(g, "__pkrRowStats", { value: () => Object.assign({}, stats) });
+    const lookOf = (t) => { const st = t.style || {}; return [t._text, t.scaleX, t.scaleY, t.originX, t.originY, t.rotation, t.alpha, t.visible, t.tintTopLeft,
+      st.color, st.backgroundColor, st.shadowColor, st.fixedWidth, rt.fontGeneration | 0].join("\u0001"); };
+    const drop = () => {
+      const rest = kept;
+      kept = null;
+      if (rest) for (const l of rest.values()) for (const t of l) { stats.dropped++; if (t.scene) t.destroy(); }
+    };
+    Object.defineProperty(g, "__pkrRowsKeep", { value: (screen) => {
+      if (rt.keepOptionRows === false) return;
+      const box = screen.optionsContainer;
+      for (const t of box.list.slice()) {
+        const m = made.get(t);
+        if (!m || !t.scene || m.look !== lookOf(t)) continue;
+        box.remove(t);
+        t.removeFromDisplayList();
+        if (!kept) { kept = new Map(); g.queueMicrotask(drop); }
+        const l = kept.get(m.key);
+        if (l) l.push(t); else kept.set(m.key, [t]);
+      }
+    } });
+    Object.defineProperty(g, "__pkrRow", { value: (y, make, ...of) => {
+      const key = of.map((x) => typeof x + String(x)).join("\u0001"), l = kept && kept.get(key);
+      if (l && l.length) { stats.kept++; return l.shift().setPosition(0, y); }
+      const t = make();
+      stats.made++;
+      if (rt.keepOptionRows !== false) made.set(t, { key, look: lookOf(t) });
+      return t;
+    } });
+  }
   // The reward shop opened over several frames (gamefix.c): __pkrShopOpen shows the screen in the frame
   // after the one that chose the rewards, if its phase is still the running one; __pkrShopItem makes one
   // of the items for sale per frame (they are invisible until the game shows them ~1 s later). Whoever

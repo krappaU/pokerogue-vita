@@ -3150,6 +3150,23 @@ console yet.
   moves to remember: `updateOptionsWindow` calls `getLearnableLevelMoves()` for every option shown and
   the cursor twice more, and each call builds, sorts and filters the whole learnset (and, for a fusion,
   both, with that warning for the earlier species' forms). Read from the game's code and the log's
-  pattern (lists of 9 options, bursts of 9 warnings); the sampler was off. Not fixed yet.
+  pattern (lists of 9 options, bursts of 9 warnings); the sampler was off. Fixed in 1.5.4, below.
 - "On-Demand BGM Loading" off from wave 136: no change, as expected from the code (see 1.12.3.1 above).
   The graveyard's music (setting on) and the abyss's (off) were both fetched after arriving there.
+
+### The move list's freeze at each press (1.5.4, 2027-01-01)
+
+Measured on the desktop with the owner's wave-122 run (five Pokemon, one a fusion): a press that scrolls the
+list 9.9 ms (median of 88 presses). Working out the list, the suspect above, is only about a fifth of that
+(7.9 ms with it kept). The rest is the game destroying all the lines (a BBCodeText and a level number each)
+and making, measuring and drawing them again, though a scroll by one only moves them.
+- "moves to remember worked out once": `getLearnableLevelMoves` keeps its answer while the list is open, for
+  that Pokemon and what it is made of (level, forms, moveset, TMs used). `__rt.keepRememberMoves = false`.
+- "option lines kept": a rebuild takes a line's texts out first and gives them back to the line with the same
+  text, colour and count (`__pkrRow`); the others are destroyed right after. `__rt.keepOptionRows = false`.
+  The other lists of the party screen, as the item transfer's, go through it too.
+- A press now: median 2.1 ms (average 7.8 -> 1.7). Not measured on the console yet.
+- Same result: 156 states of the move and item lists (every object's text, place, size, colour; the options,
+  cursor and move description) identical with both on and off, and the list's pixels at two scroll positions.
+  The smoke test scrolls lists both ways. Both rules apply online and offline.
+- The extended test's "double" scenario (the offline game) ran to its end without JS errors.
